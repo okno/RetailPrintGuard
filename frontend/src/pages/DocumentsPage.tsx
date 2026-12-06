@@ -134,6 +134,7 @@ export function DocumentsPage() {
   const visibleDocuments = query.data?.items ?? []
   const scopeMatches = documentsMatchScope(visibleDocuments, documentScope)
   const [columnOrder, setColumnOrder] = useState<DocumentColumnId[]>(initialColumnOrder)
+  const [showColumnLayout, setShowColumnLayout] = useState(false)
 
   function saveColumnOrder(next: DocumentColumnId[]) {
     setColumnOrder(next)
@@ -314,96 +315,97 @@ export function DocumentsPage() {
           : 'Questa vista include anche tracce tecniche e contenuti esclusi dai PDF. Le evidenze RAW restano consultabili secondo il ruolo di accesso.'}
     </Alert>
     <Card>
-      {query.isLoading ? <LoadingState /> : query.error ? <ErrorState error={query.error} /> : !scopeMatches ? <ErrorState error={new Error('La classificazione del server non corrisponde al filtro selezionato. Aggiornare la pagina prima di consultare questo archivio.')} /> : !visibleDocuments.length ? <EmptyState label={`Nessun risultato: ${DOCUMENT_SCOPE_LABELS[documentScope].toLowerCase()}.`} /> : <>
-        <Box sx={{ px: 2, pt: 1.5, display: 'flex', gap: 1, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <Typography variant="caption" color="text.secondary">
-            Clicca un’intestazione per ordinare i risultati; trascina le intestazioni o usa le frecce per spostare le colonne.
-          </Typography>
-          <Button
-            size="small"
-            startIcon={<RestartAltOutlined />}
-            disabled={columnOrder.every((column, index) => column === DEFAULT_DOCUMENT_COLUMNS[index])}
-            onClick={() => saveColumnOrder([...DEFAULT_DOCUMENT_COLUMNS])}
+      <Box sx={{ px: 2, py: 1, display: 'flex', gap: 1, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <Typography variant="caption" color="text.secondary">
+          Clicca sul titolo di una colonna per ordinare i risultati. Clicca di nuovo per invertire l’ordine.
+        </Typography>
+        <Button size="small" aria-expanded={showColumnLayout} aria-controls={showColumnLayout ? 'document-column-layout' : undefined} onClick={() => setShowColumnLayout(!showColumnLayout)}>
+          {showColumnLayout ? 'Chiudi disposizione' : 'Disponi colonne'}
+        </Button>
+      </Box>
+      {showColumnLayout && <Box id="document-column-layout" role="group" aria-label="Disposizione delle colonne" sx={{ px: 2, pb: 1.5, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+        {columnOrder.map((column, index) => <Box
+          key={column}
+          draggable
+          onDragStart={(event) => {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', column)
+          }}
+          onDragOver={(event) => {
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+          }}
+          onDrop={(event) => {
+            event.preventDefault()
+            const source = event.dataTransfer.getData('text/plain')
+            if (isDocumentColumnId(source)) {
+              saveColumnOrder(moveDocumentColumn(columnOrder, source, column))
+            }
+          }}
+          sx={{ display: 'flex', alignItems: 'center', gap: 0.25, cursor: 'grab', border: 1, borderColor: 'divider', borderRadius: 1, px: 0.5 }}
+        >
+          <DragIndicatorOutlined fontSize="small" color="disabled" sx={{ mr: 0.5 }} />
+          <Typography variant="caption">{columnLabels[column]}</Typography>
+          <Tooltip title="Sposta a sinistra">
+            <span><IconButton size="small" aria-label={`Sposta ${columnLabels[column]} a sinistra`} disabled={index === 0} onClick={() => nudgeColumn(column, -1)}><ChevronLeft fontSize="small" /></IconButton></span>
+          </Tooltip>
+          <Tooltip title="Sposta a destra">
+            <span><IconButton size="small" aria-label={`Sposta ${columnLabels[column]} a destra`} disabled={index === columnOrder.length - 1} onClick={() => nudgeColumn(column, 1)}><ChevronRight fontSize="small" /></IconButton></span>
+          </Tooltip>
+        </Box>)}
+        <Button size="small" startIcon={<RestartAltOutlined />} disabled={columnOrder.every((column, index) => column === DEFAULT_DOCUMENT_COLUMNS[index])} onClick={() => saveColumnOrder([...DEFAULT_DOCUMENT_COLUMNS])}>
+          Ripristina colonne
+        </Button>
+      </Box>}
+      <Box sx={{ overflowX: 'auto' }}>
+        <Table>
+          <TableHead><TableRow>
+            {columnOrder.map((column) => <TableCell key={column} scope="col" padding="none" sortDirection={sort.column === column ? sort.direction : false}>
+              <TableSortLabel
+                component="button"
+                type="button"
+                active={sort.column === column}
+                direction={sort.column === column ? sort.direction : 'asc'}
+                onClick={() => setParams(documentSortParams(params, column))}
+                sx={{ width: '100%', px: 2, py: 1.5, minHeight: 48, whiteSpace: 'nowrap', justifyContent: column === 'total' || column === 'confidence' ? 'flex-end' : 'flex-start', '&:focus-visible': { outline: '2px solid currentColor', outlineOffset: '-2px' } }}
+              >{columnLabels[column]}</TableSortLabel>
+            </TableCell>)}
+          </TableRow></TableHead>
+          <TableBody>{query.isLoading || query.error || !scopeMatches || !visibleDocuments.length ? <TableRow><TableCell colSpan={columnOrder.length}>
+            {query.isLoading ? <LoadingState /> : query.error ? <ErrorState error={query.error} /> : !scopeMatches ? <ErrorState error={new Error('La classificazione del server non corrisponde al filtro selezionato. Aggiornare la pagina prima di consultare questo archivio.')} /> : <EmptyState label={`Nessun risultato: ${DOCUMENT_SCOPE_LABELS[documentScope].toLowerCase()}.`} />}
+          </TableCell></TableRow> : visibleDocuments.map((doc) => <TableRow
+            key={doc.id}
+            hover
+            sx={{ cursor: 'pointer' }}
+            onClick={() => navigate(documentDetailPath(doc.id))}
           >
-            Ripristina colonne
-          </Button>
-        </Box>
-        <Box sx={{ overflowX: 'auto' }}>
-          <Table>
-            <TableHead><TableRow>
-              {columnOrder.map((column, index) => <TableCell
-                key={column}
-                draggable
-                align={column === 'total' || column === 'confidence' ? 'right' : 'left'}
-                sortDirection={sort.column === column ? sort.direction : false}
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = 'move'
-                  event.dataTransfer.setData('text/plain', column)
-                }}
-                onDragOver={(event) => {
-                  event.preventDefault()
-                  event.dataTransfer.dropEffect = 'move'
-                }}
-                onDrop={(event) => {
-                  event.preventDefault()
-                  const source = event.dataTransfer.getData('text/plain')
-                  if (isDocumentColumnId(source)) {
-                    saveColumnOrder(moveDocumentColumn(columnOrder, source, column))
-                  }
-                }}
-                sx={{ whiteSpace: 'nowrap' }}
-              >
-                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: column === 'total' || column === 'confidence' ? 'flex-end' : 'flex-start' }}>
-                  <DragIndicatorOutlined fontSize="small" color="disabled" sx={{ mr: 0.5 }} />
-                  <TableSortLabel
-                    active={sort.column === column}
-                    direction={sort.column === column ? sort.direction : 'asc'}
-                    onClick={() => setParams(documentSortParams(params, column))}
-                    aria-label={`Ordina ${columnLabels[column]} in ordine ${sort.column === column && sort.direction === 'asc' ? 'decrescente' : 'crescente'}`}
-                  >{columnLabels[column]}</TableSortLabel>
-                  <Tooltip title="Sposta a sinistra">
-                    <span><IconButton size="small" aria-label={`Sposta ${columnLabels[column]} a sinistra`} disabled={index === 0} onClick={() => nudgeColumn(column, -1)}><ChevronLeft fontSize="small" /></IconButton></span>
-                  </Tooltip>
-                  <Tooltip title="Sposta a destra">
-                    <span><IconButton size="small" aria-label={`Sposta ${columnLabels[column]} a destra`} disabled={index === columnOrder.length - 1} onClick={() => nudgeColumn(column, 1)}><ChevronRight fontSize="small" /></IconButton></span>
-                  </Tooltip>
-                </Box>
-              </TableCell>)}
-            </TableRow></TableHead>
-            <TableBody>{visibleDocuments.map((doc) => <TableRow
-              key={doc.id}
-              hover
-              sx={{ cursor: 'pointer' }}
-              onClick={() => navigate(documentDetailPath(doc.id))}
-            >
-              {columnOrder.map((column) => <TableCell
-                key={column}
-                align={column === 'total' || column === 'confidence' ? 'right' : 'left'}
-              >{renderColumn(column, doc)}</TableCell>)}
-            </TableRow>)}</TableBody>
-          </Table>
-        </Box>
-        <TablePagination
-          component="div"
-          count={query.data?.total ?? 0}
-          page={Math.floor(offset / limit)}
-          rowsPerPage={limit}
-          rowsPerPageOptions={[25, 50, 100]}
-          onPageChange={(_, page) => {
-            const next = new URLSearchParams(params)
-            next.set('offset', String(page * limit))
-            next.set('limit', String(limit))
-            setParams(next)
-          }}
-          onRowsPerPageChange={(event) => {
-            const next = new URLSearchParams(params)
-            next.set('limit', event.target.value)
-            next.set('offset', '0')
-            setParams(next)
-          }}
-          labelRowsPerPage="Righe"
-        />
-      </>}
+            {columnOrder.map((column) => <TableCell
+              key={column}
+              align={column === 'total' || column === 'confidence' ? 'right' : 'left'}
+            >{renderColumn(column, doc)}</TableCell>)}
+          </TableRow>)}</TableBody>
+        </Table>
+      </Box>
+      {query.data && !query.error && scopeMatches && visibleDocuments.length > 0 && <TablePagination
+        component="div"
+        count={query.data?.total ?? 0}
+        page={Math.floor(offset / limit)}
+        rowsPerPage={limit}
+        rowsPerPageOptions={[25, 50, 100]}
+        onPageChange={(_, page) => {
+          const next = new URLSearchParams(params)
+          next.set('offset', String(page * limit))
+          next.set('limit', String(limit))
+          setParams(next)
+        }}
+        onRowsPerPageChange={(event) => {
+          const next = new URLSearchParams(params)
+          next.set('limit', event.target.value)
+          next.set('offset', '0')
+          setParams(next)
+        }}
+        labelRowsPerPage="Righe"
+      />}
     </Card>
   </>
 }
