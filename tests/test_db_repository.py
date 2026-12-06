@@ -5,7 +5,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -573,6 +573,135 @@ def _add_correlated_document(
         )
     )
     return document_id, version.id
+
+
+def test_document_sort_is_global_stable_and_uses_acquisition_date_by_default() -> None:
+    engine, factory = _factory()
+    ids = _seed_api(factory)
+    start = datetime(2026, 8, 13, tzinfo=UTC)
+    end = datetime(2026, 9, 1, tzinfo=UTC)
+    sample: dict[str, UUID] = {}
+    with factory.begin() as session:
+        other_device_id = uuid4()
+        session.add(Device(
+            id=other_device_id, external_id="pos_2", name="AAA Cucina",
+            device_type="pos", parser_kind="escpos",
+            department="Cucina", role="comande_cucina",
+            listen_ip="192.0.2.11", listen_port=9101,
+            target_ip="192.0.2.21", target_port=9101,
+        ))
+        for label, captured, document_time, kind, reference, total, confidence in (
+            ("early_a", start + timedelta(hours=9), start + timedelta(hours=8),
+             "PRE_BILL", "Z9", "100.00", 70),
+            ("late", datetime(2026, 8, 31, 10, tzinfo=UTC), None,
+             "KITCHEN_ORDER", "A1", "2.00", 90),
+            ("early_b", start + timedelta(hours=9), start + timedelta(days=1),
+             "COMMERCIAL_DOCUMENT", "M5", "10.00", 80),
+        ):
+            document_id, version_id = _add_correlated_document(
+                session, ids, document_type=kind, total=total,
+                complete=True, line_total=total,
+            )
+            session.flush()
+            document = session.get(Document, document_id)
+            version = session.get(DocumentVersion, version_id)
+            assert document is not None and version is not None
+            document.captured_at = captured
+            if label == "late":
+                document.device_id = other_device_id
+            document.document_timestamp = version.document_timestamp = document_time
+            document.application_timestamp = version.application_timestamp = None
+            document.external_document_code = version.external_document_code = reference
+            version.parse_confidence = confidence
+            sample[label] = document_id
+
+    repository = SqlAlchemyApiRepository(factory)
+    base = {"from": start, "to": end}
+    expected = sorted((sample["early_a"], sample["early_b"])) + [sample["late"]]
+    for scope in ("all", "complete"):
+        filters = {**base, "document_scope": scope}
+        pages = [
+            repository.list_documents(limit=1, offset=offset, filters=filters)
+            for offset in range(3)
+        ]
+        assert [page[1] for page in pages] == [3, 3, 3]
+        assert [page[0][0].id for page in pages] == expected
+        reverse, count = repository.list_documents(
+            limit=3, offset=0,
+            filters={**filters, "sort_by": "captured_at", "sort_dir": "desc"},
+        )
+        assert count == 3
+        assert [item.id for item in reverse] == [sample["late"], *expected[:2]]
+
+    for sort_by, expected_labels in (
+        ("document_time", ("early_a", "early_b", "late")),
+        ("type", ("late", "early_b", "early_a")),
+        ("references", ("late", "early_b", "early_a")),
+        ("total", ("late", "early_b", "early_a")),
+        ("confidence", ("early_a", "early_b", "late")),
+    ):
+        items, count = repository.list_documents(
+            limit=3, offset=0, filters={**base, "sort_by": sort_by},
+        )
+        assert count == 3
+        assert [item.id for item in items] == [sample[label] for label in expected_labels]
+    by_device, device_count = repository.list_documents(
+        limit=3, offset=0, filters={**base, "sort_by": "device"},
+    )
+    assert device_count == 3
+    assert [item.id for item in by_device] == [sample["late"], *expected[:2]]
+    latest_document_time, _ = repository.list_documents(
+        limit=3, offset=0,
+        filters={**base, "sort_by": "document_time", "sort_dir": "desc"},
+    )
+    assert [item.id for item in latest_document_time] == [
+        sample["early_b"], sample["early_a"], sample["late"],
+    ]
+    engine.dispose()
+
+
+def test_document_status_sort_uses_displayed_pdf_policy_before_pagination() -> None:
+    engine, factory = _factory()
+    ids = _seed_api(factory)
+    start = datetime(2026, 8, 13, tzinfo=UTC)
+    sample: dict[str, UUID] = {}
+    with factory.begin() as session:
+        for label, complete, body in (
+            ("partial", False, "PRECONTO prodotto 2,00"),
+            ("excluded", True, ""),
+            ("complete", True, "PRECONTO prodotto 2,00"),
+        ):
+            document_id, version_id = _add_correlated_document(
+                session, ids, document_type="PRE_BILL", total="2.00",
+                complete=complete, line_total="2.00",
+            )
+            session.flush()
+            document = session.get(Document, document_id)
+            version = session.get(DocumentVersion, version_id)
+            assert document is not None and version is not None
+            document.captured_at = start + timedelta(hours=len(sample))
+            version.normalized_text = body
+            sample[label] = document_id
+
+    repository = SqlAlchemyApiRepository(factory)
+    filters = {"from": start, "to": start + timedelta(days=1),
+               "include_technical": True, "sort_by": "status"}
+    ordered = [
+        repository.list_documents(limit=1, offset=offset, filters=filters)[0][0]
+        for offset in range(3)
+    ]
+    assert [item.id for item in ordered] == [
+        sample["complete"], sample["excluded"], sample["partial"],
+    ]
+    assert [item.pdf_category for item in ordered] == ["complete", "excluded", "partial"]
+    reverse, count = repository.list_documents(
+        limit=3, offset=0, filters={**filters, "sort_dir": "desc"},
+    )
+    assert count == 3
+    assert [item.id for item in reverse] == [
+        sample["partial"], sample["excluded"], sample["complete"],
+    ]
+    engine.dispose()
 
 
 def test_commercial_progressive_is_resolved_only_from_strong_current_correlation() -> None:

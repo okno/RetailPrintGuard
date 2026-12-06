@@ -13,6 +13,11 @@ export const DEFAULT_DOCUMENT_COLUMNS = [
 
 export type DocumentColumnId = (typeof DEFAULT_DOCUMENT_COLUMNS)[number]
 
+export type DocumentSortDirection = 'asc' | 'desc'
+export type DocumentSort = { column: DocumentColumnId; direction: DocumentSortDirection }
+
+export const DEFAULT_DOCUMENT_SORT: DocumentSort = { column: 'captured_at', direction: 'asc' }
+
 const DOCUMENT_COLUMN_IDS = new Set<string>(DEFAULT_DOCUMENT_COLUMNS)
 
 export function parseDocumentColumnOrder(serialized: string | null): DocumentColumnId[] {
@@ -50,4 +55,22 @@ export function moveDocumentColumn(
 
 export function isDocumentColumnId(value: string): value is DocumentColumnId {
   return DOCUMENT_COLUMN_IDS.has(value)
+}
+
+export function documentSortFromParams(params: URLSearchParams): DocumentSort {
+  const column = params.get('sort_by')
+  if (!column || !isDocumentColumnId(column)) return DEFAULT_DOCUMENT_SORT
+  return {
+    column,
+    direction: params.get('sort_dir') === 'desc' ? 'desc' : 'asc',
+  }
+}
+
+export function documentSortParams(params: URLSearchParams, column: DocumentColumnId): URLSearchParams {
+  const current = documentSortFromParams(params)
+  const next = new URLSearchParams(params)
+  next.set('sort_by', column)
+  next.set('sort_dir', current.column === column && current.direction === 'asc' ? 'desc' : 'asc')
+  next.set('offset', '0')
+  return next
 }

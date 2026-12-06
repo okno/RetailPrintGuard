@@ -39,12 +39,14 @@ describe('primary document presentation', () => {
   })
 
   it('keeps the partial archive separate while preserving type and acquisition filters', () => {
-    const params = documentApiSearchParams(new URLSearchParams('document_scope=partial&type=CANCELLATION&period=custom&from=2026-08-12T22%3A00%3A00Z&include_technical=true'))
+    const params = documentApiSearchParams(new URLSearchParams('document_scope=partial&type=CANCELLATION&period=custom&from=2026-08-12T22%3A00%3A00Z&include_technical=true&sort_by=total&sort_dir=desc'))
     expect(params.get('document_scope')).toBe('partial')
     expect(params.get('type')).toBe('CANCELLATION')
     expect(params.get('from')).toBe('2026-08-12T22:00:00Z')
     expect(params.has('period')).toBe(false)
     expect(params.has('include_technical')).toBe(false)
+    expect(params.get('sort_by')).toBe('total')
+    expect(params.get('sort_dir')).toBe('desc')
     expect(selectedDocumentScope(new URLSearchParams('document_scope=invalid'))).toBe('complete')
   })
 

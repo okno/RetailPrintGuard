@@ -3468,6 +3468,13 @@ class SqlAlchemyApiRepository:
     ) -> tuple[list[DocumentView], int]:
         limit, offset = _page(limit, offset)
         with self._read() as session:
+            sort_by = filters.get("sort_by") or "captured_at"
+            sort_dir = filters.get("sort_dir") or "asc"
+            if sort_by not in {
+                "document_time", "captured_at", "type", "references",
+                "device", "total", "status", "confidence",
+            } or sort_dir not in {"asc", "desc"}:
+                raise ValueError("invalid document sort")
             document_scope = filters.get("document_scope", "all")
             if document_scope not in {"all", "complete", "partial"}:
                 raise ValueError("invalid document scope")
@@ -3491,6 +3498,85 @@ class SqlAlchemyApiRepository:
                 DocumentVersion.commercial_reference_code,
                 Document.commercial_reference_code,
             )
+            semantic_subtype = _version_column(
+                DocumentVersion.subtype, Document.subtype,
+            )
+            # Match the Italian labels shown in the Documents table. A new
+            # unrecognised parser type falls back to its canonical code.
+            type_labels = {
+                "KITCHEN_ORDER": "COMANDA",
+                "ORDER_CHANGE": "VARIAZIONE COMANDA",
+                "ORDER": "ORDINE",
+                "PRE_BILL": "PRECONTO",
+                "MANAGEMENT_DOCUMENT": "DOCUMENTO GESTIONALE",
+                "COMMERCIAL_DOCUMENT": "DOCUMENTO COMMERCIALE",
+                "SHIFT_END_REPORT": "REPORT DI FINE TURNO",
+                "INVOICE": "FATTURA",
+                "CONFORMING_COPY": "COPIA CONFORME",
+                "CANCELLATION": "ANNULLAMENTO",
+                "REFUND": "RIMBORSO",
+                "REPRINT": "RISTAMPA",
+                "PAYMENT": "PAGAMENTO",
+                "DEVICE_RESPONSE": "RISPOSTA TECNICA DISPOSITIVO",
+                "UNKNOWN": "SCONOSCIUTO",
+            }
+            type_label = case(
+                *((semantic_type == kind, label) for kind, label in type_labels.items()),
+                else_=semantic_type,
+            )
+            document_time = func.coalesce(
+                _version_column(
+                    DocumentVersion.application_timestamp,
+                    Document.application_timestamp,
+                ),
+                _version_column(
+                    DocumentVersion.document_timestamp,
+                    Document.document_timestamp,
+                ),
+            )
+            # The references column starts with an observed own code. Other
+            # printed references provide a deterministic fallback; a code
+            # inferred later from correlation never replaces an observed code.
+            reference = func.coalesce(*(
+                func.nullif(func.trim(value), "")
+                for value in (
+                    semantic_external_code,
+                    semantic_external_suffix,
+                    semantic_commercial_reference,
+                    semantic_order_code,
+                    _version_column(DocumentVersion.table_code, Document.table_code),
+                )
+            ))
+            sort_expression = {
+                "document_time": document_time,
+                "captured_at": Document.captured_at,
+                "type": type_label,
+                "references": reference,
+                "device": Device.name,
+                "total": DocumentVersion.gross_total,
+                "status": DocumentVersion.complete,
+                "confidence": DocumentVersion.parse_confidence,
+            }.get(sort_by, Document.captured_at)
+            direction = sort_expression.asc if sort_dir == "asc" else sort_expression.desc
+            if sort_by == "captured_at":
+                # This indexed, non-nullable column is the default path.
+                order_terms = [direction(), Document.id.asc()]
+            else:
+                order_terms = [
+                    case((sort_expression.is_(None), 1), else_=0).asc(),
+                    direction(),
+                ]
+                if sort_by == "type":
+                    order_terms.append(
+                        semantic_subtype.asc() if sort_dir == "asc" else semantic_subtype.desc()
+                    )
+                elif sort_by == "device":
+                    order_terms.append(
+                        Device.external_id.asc() if sort_dir == "asc" else Device.external_id.desc()
+                    )
+                # Unique, invariant tie-breaks keep pagination repeatable even
+                # when many documents share the same column value.
+                order_terms.extend((Document.captured_at.asc(), Document.id.asc()))
             statement: Select[Any] = (
                 select(Document)
                 .join(Device)
@@ -3546,12 +3632,12 @@ class SqlAlchemyApiRepository:
                         Document.id,
                         DocumentVersion.id,
                         semantic_type,
-                        _version_column(DocumentVersion.subtype, Document.subtype),
+                        semantic_subtype,
                         DocumentVersion.normalized_text,
                         DocumentVersion.complete,
                         maintain_column_froms=True,
                     )
-                    .order_by(Document.captured_at.desc(), Document.id)
+                    .order_by(*order_terms)
                 )
                 selected_ids: list[UUID] = []
                 selected_versions: list[UUID] = []
@@ -3577,6 +3663,47 @@ class SqlAlchemyApiRepository:
                     session, documents, version_ids=selected_versions
                 ) if documents else []
                 return views, count
+            if sort_by == "status":
+                # The displayed status is the PDF policy category, which also
+                # inspects normalized text. Evaluate it from lightweight
+                # source columns for every filtered row before pagination;
+                # sorting only the current page would be incorrect.
+                candidates = statement.with_only_columns(
+                    Document.id,
+                    DocumentVersion.id,
+                    semantic_type,
+                    semantic_subtype,
+                    DocumentVersion.normalized_text,
+                    DocumentVersion.complete,
+                    Document.captured_at,
+                    maintain_column_froms=True,
+                )
+                ranked: list[tuple[int, int, Any, UUID, UUID]] = []
+                category_rank = {"complete": 0, "excluded": 1, "partial": 2}
+                for document_id, version_id, kind, subtype, body, complete, captured in (
+                    session.execute(candidates)
+                ):
+                    category = document_pdf_decision(kind, subtype, body, complete).category
+                    ranked.append((
+                        category_rank[category], 0 if complete else 1,
+                        captured, document_id, version_id,
+                    ))
+                sign = 1 if sort_dir == "asc" else -1
+                ranked.sort(key=lambda row: (sign * row[0], sign * row[1], row[2], row[3]))
+                page = ranked[offset:offset + limit]
+                selected_ids = [row[3] for row in page]
+                selected_versions = [row[4] for row in page]
+                by_id = {
+                    item.id: item
+                    for item in session.scalars(
+                        select(Document).where(Document.id.in_(selected_ids))
+                    )
+                } if selected_ids else {}
+                documents = [by_id[document_id] for document_id in selected_ids]
+                views = self._document_views(
+                    session, documents, version_ids=selected_versions
+                ) if documents else []
+                return views, len(ranked)
             count = (
                 session.scalar(
                     select(func.count()).select_from(statement.order_by(None).subquery())
@@ -3584,7 +3711,7 @@ class SqlAlchemyApiRepository:
                 or 0
             )
             documents = session.scalars(
-                statement.order_by(Document.captured_at.desc(), Document.id)
+                statement.order_by(*order_terms)
                 .limit(limit)
                 .offset(offset)
             ).all()

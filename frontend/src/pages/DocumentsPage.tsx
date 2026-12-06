@@ -22,6 +22,7 @@ import {
   TableHead,
   TablePagination,
   TableRow,
+  TableSortLabel,
   TextField,
   Tooltip,
   Typography,
@@ -36,6 +37,8 @@ import { EmptyState, ErrorState, LoadingState } from '../components/State'
 import {
   DEFAULT_DOCUMENT_COLUMNS,
   DOCUMENT_COLUMN_STORAGE_KEY,
+  documentSortFromParams,
+  documentSortParams,
   isDocumentColumnId,
   moveDocumentColumn,
   parseDocumentColumnOrder,
@@ -116,7 +119,10 @@ export function DocumentsPage() {
   const selectedType = params.get('type') === ALL_EVIDENCE_FILTER ? '' : params.get('type') ?? ''
   const selectedDeviceId = params.get('device_id') ?? ''
   const documentScope = selectedDocumentScope(params)
+  const sort = documentSortFromParams(params)
   const apiParams = documentApiSearchParams(params)
+  apiParams.set('sort_by', sort.column)
+  apiParams.set('sort_dir', sort.direction)
   if (!apiParams.has('limit')) apiParams.set('limit', String(limit))
   if (!apiParams.has('offset')) apiParams.set('offset', String(offset))
   const query = useQuery({
@@ -311,7 +317,7 @@ export function DocumentsPage() {
       {query.isLoading ? <LoadingState /> : query.error ? <ErrorState error={query.error} /> : !scopeMatches ? <ErrorState error={new Error('La classificazione del server non corrisponde al filtro selezionato. Aggiornare la pagina prima di consultare questo archivio.')} /> : !visibleDocuments.length ? <EmptyState label={`Nessun risultato: ${DOCUMENT_SCOPE_LABELS[documentScope].toLowerCase()}.`} /> : <>
         <Box sx={{ px: 2, pt: 1.5, display: 'flex', gap: 1, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <Typography variant="caption" color="text.secondary">
-            Trascina le intestazioni o usa le frecce per cambiare l’ordine delle colonne.
+            Clicca un’intestazione per ordinare i risultati; trascina le intestazioni o usa le frecce per spostare le colonne.
           </Typography>
           <Button
             size="small"
@@ -329,6 +335,7 @@ export function DocumentsPage() {
                 key={column}
                 draggable
                 align={column === 'total' || column === 'confidence' ? 'right' : 'left'}
+                sortDirection={sort.column === column ? sort.direction : false}
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = 'move'
                   event.dataTransfer.setData('text/plain', column)
@@ -348,7 +355,12 @@ export function DocumentsPage() {
               >
                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: column === 'total' || column === 'confidence' ? 'flex-end' : 'flex-start' }}>
                   <DragIndicatorOutlined fontSize="small" color="disabled" sx={{ mr: 0.5 }} />
-                  <span>{columnLabels[column]}</span>
+                  <TableSortLabel
+                    active={sort.column === column}
+                    direction={sort.column === column ? sort.direction : 'asc'}
+                    onClick={() => setParams(documentSortParams(params, column))}
+                    aria-label={`Ordina ${columnLabels[column]} in ordine ${sort.column === column && sort.direction === 'asc' ? 'decrescente' : 'crescente'}`}
+                  >{columnLabels[column]}</TableSortLabel>
                   <Tooltip title="Sposta a sinistra">
                     <span><IconButton size="small" aria-label={`Sposta ${columnLabels[column]} a sinistra`} disabled={index === 0} onClick={() => nudgeColumn(column, -1)}><ChevronLeft fontSize="small" /></IconButton></span>
                   </Tooltip>

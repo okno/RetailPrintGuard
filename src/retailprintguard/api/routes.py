@@ -717,6 +717,11 @@ def create_router(context: ApiContext) -> APIRouter:
         repo: Annotated[ApiRepository, Depends(repository)],
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
+        sort_by: Literal[
+            "document_time", "captured_at", "type", "references",
+            "device", "total", "status", "confidence",
+        ] = "captured_at",
+        sort_dir: Literal["asc", "desc"] = "asc",
         document_type: str | None = Query(default=None, alias="type"),
         exclude_type: str | None = None,
         include_technical: bool = False,
@@ -745,6 +750,8 @@ def create_router(context: ApiContext) -> APIRouter:
                 "commercial_reference_code": commercial_reference_code,
                 "from": normalized_from,
                 "to": normalized_to,
+                "sort_by": sort_by,
+                "sort_dir": sort_dir,
             },
         )
         return Page(items=items, total=total, limit=limit, offset=offset)

@@ -64,7 +64,7 @@ tramite il repository.
 | `GET /sessions` | `limit`, `offset`, `device_id` | sessioni TCP |
 | `GET /jobs` | `limit`, `offset`, `device_id`, `status`, `incomplete`, `review_state`, `from`, `to` | job cattura/import/revisione |
 | `POST /jobs/{id}/review` | azione, motivazione, password di conferma | proiezione job aggiornata e auditata |
-| `GET /documents` | `limit`, `offset`, `type`, `device_id`, `order_code`, progressivo/suffisso/riferimento, `from`, `to` | documenti |
+| `GET /documents` | `limit`, `offset`, `type`, `device_id`, `order_code`, progressivo/suffisso/riferimento, `from`, `to`, `sort_by`, `sort_dir` | documenti ordinati prima della paginazione |
 | `GET /documents/{id}` | UUID | dettaglio e righe |
 | `GET /documents/{id}/raw` | UUID | `application/octet-stream` auditato |
 | `GET /documents/{id}/txt` | UUID | testo normalizzato derivato |
@@ -127,6 +127,19 @@ osservato), `external_document_code_suffix` (solo suffisso RCH),
 risolve in modo univoco il codice commerciale completo, l'API espone
 `resolved_external_document_code` e la relativa provenienza senza modificare
 il documento o la versione parser.
+
+La lista documenti applica `sort_by` all'intero risultato filtrato prima di
+`offset` e `limit`, con ID stabile per sciogliere le parità. I campi ammessi
+sono `document_time`, `captured_at`, `type`, `references`, `device`, `total`,
+`status` e `confidence`; `sort_dir` accetta `asc` o `desc`. Il default è
+`captured_at asc`, cioè la prima acquisizione del periodo compare per prima.
+Le date documento mancanti e i totali mancanti restano in fondo in entrambe le
+direzioni. `document_time` usa l'ora applicativa RCH quando osservata, altrimenti
+l'ora del documento; `type` segue le etichette italiane mostrate nella tabella;
+`status` segue la classificazione PDF effettivamente mostrata. `references`
+ordina il codice proprio osservato, poi i riferimenti stampati disponibili;
+un progressivo completo inferito da correlazione resta visibile ma non sostituisce
+il valore osservato nella chiave di ordinamento.
 
 I tipi `SHIFT_END_REPORT` e `INVOICE` distinguono rispettivamente il report di
 fine turno e la fattura dai generici documenti gestionali. Il dettaglio espone

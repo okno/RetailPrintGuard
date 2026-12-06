@@ -418,6 +418,30 @@ def test_documents_route_forwards_server_side_technical_exclusion() -> None:
     assert repository.last_document_filters["include_technical"] is True
 
 
+def test_documents_route_validates_and_forwards_global_sort() -> None:
+    client, repository = _client()
+    headers = _login(client)
+
+    default = client.get("/api/v1/documents", headers=headers)
+    assert default.status_code == 200
+    assert repository.last_document_filters["sort_by"] == "captured_at"
+    assert repository.last_document_filters["sort_dir"] == "asc"
+
+    selected = client.get(
+        "/api/v1/documents?sort_by=total&sort_dir=desc&offset=25&limit=25",
+        headers=headers,
+    )
+    assert selected.status_code == 200
+    assert repository.last_document_filters["sort_by"] == "total"
+    assert repository.last_document_filters["sort_dir"] == "desc"
+    assert client.get(
+        "/api/v1/documents?sort_by=arbitrary", headers=headers,
+    ).status_code == 422
+    assert client.get(
+        "/api/v1/documents?sort_dir=sideways", headers=headers,
+    ).status_code == 422
+
+
 def test_technical_evidence_scope_is_explicit_for_jobs_and_search() -> None:
     client, repository = _client()
     headers = _login(client)
