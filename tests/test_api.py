@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import csv
 import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -235,6 +236,14 @@ class FakeRepository(EmptyRepository):
         del limit, offset
         self.last_alert_filters = filters
         return [self._alert()], 1
+
+    def alert_export_rows(self, *, filters: dict[str, object]):
+        self.last_alert_filters = filters
+        item = self._alert()
+        yield (
+            item.id, item.rule_code, item.severity, item.score, item.status,
+            item.opened_at, item.description, item.confidence, item.occurred_at,
+        )
 
     def get_alert(self, alert_id: UUID) -> AlertView | None:
         return self._alert() if alert_id == self.alert_id else None
@@ -685,6 +694,8 @@ def test_alert_workflow_and_csv_export() -> None:
         "view": None,
         "from": None,
         "to": None,
+        "sort_by": "opened_at",
+        "sort_dir": "desc",
     }
 
 
@@ -698,6 +709,38 @@ def test_alert_list_and_export_accept_explicit_all_view() -> None:
     exported = client.get("/api/v1/alerts/export.csv?view=all", headers=headers)
     assert exported.status_code == 200
     assert repository.last_alert_filters["view"] == "all"
+
+
+def test_alert_list_and_export_share_validated_sort_and_dst_boundaries() -> None:
+    client, repository = _client()
+    headers = _login(client)
+    params = {
+        "from": "2026-03-29T00:00:00+01:00", "to": "2026-03-30T00:00:00+02:00",
+        "view": "operational", "sort_by": "severity", "sort_dir": "asc",
+    }
+    for path in ("/api/v1/alerts", "/api/v1/alerts/export.csv"):
+        response = client.get(path, params=params, headers=headers)
+        assert response.status_code == 200
+        assert repository.last_alert_filters["from"] == datetime(2026, 3, 28, 23, tzinfo=UTC)
+        assert repository.last_alert_filters["to"] == datetime(2026, 3, 29, 22, tzinfo=UTC)
+        assert repository.last_alert_filters["sort_by"] == "severity"
+        assert repository.last_alert_filters["sort_dir"] == "asc"
+        for invalid in ({"sort_by": "unknown"}, {"sort_dir": "unknown"}, {"to": params["from"]}):
+            assert client.get(path, params=params | invalid, headers=headers).status_code == 422
+
+
+def test_alert_export_includes_rows_past_old_limit_and_logs_actual_count(monkeypatch) -> None:
+    client, repository = _client()
+    def rows(*, filters):
+        for index in range(10_001):
+            yield (index, "TEST", "LOW", 1, "OPEN", None, "  =1", 99, None)
+    monkeypatch.setattr(repository, "alert_export_rows", rows)
+    exported = client.get("/api/v1/alerts/export.csv", headers=_login(client))
+    assert exported.status_code == 200
+    rows = list(csv.reader(exported.content.decode("utf-8-sig").splitlines()))
+    assert len(rows) == 10_002
+    assert rows[-1][:7] == ["10000", "TEST", "LOW", "1", "OPEN", "", "'  =1"]
+    assert repository.audits[-1].metadata["count"] == 10_001
 
 
 def test_incomplete_job_review_requires_admin_and_confirmation_secret() -> None:

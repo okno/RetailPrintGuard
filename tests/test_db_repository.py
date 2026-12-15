@@ -873,6 +873,52 @@ def test_sqlalchemy_api_repository_read_models_workflow_and_audit_chain() -> Non
     engine.dispose()
 
 
+def test_alert_sort_is_global_and_period_and_csv_match_the_displayed_occurrence() -> None:
+    engine, factory = _factory()
+    ids = _seed_api(factory)
+    with factory.begin() as session:
+        for index, severity in enumerate(("CRITICAL", "LOW", "MEDIUM"), start=1):
+            session.add(FraudAlert(
+                fraud_rule_version_id=ids["rule_version"], correlation_id=ids["correlation"],
+                transaction_id=ids["transaction"], finding_key=f"{100 + index:064x}",
+                severity=severity, score=index, status="OPEN", description=severity,
+                explanation="Synthetic finding", confidence=index,
+                opened_at=NOW + timedelta(days=1),
+            ))
+        session.add(FraudAlert(
+            fraud_rule_version_id=ids["rule_version"], correlation_id=None,
+            transaction_id=uuid4(), finding_key="a" * 64, severity="LOW", score=0, status="OPEN",
+            description="Missing date", explanation="Synthetic finding",
+            confidence=0, opened_at=NOW,
+        ))
+
+    repository = SqlAlchemyApiRepository(factory)
+    filters = {"view": "all", "from": NOW, "to": NOW + timedelta(hours=1), "sort_by": "severity"}
+    for direction, expected in (
+        ("asc", ["LOW", "MEDIUM", "HIGH", "CRITICAL"]),
+        ("desc", ["CRITICAL", "HIGH", "MEDIUM", "LOW"]),
+    ):
+        query = filters | {"sort_dir": direction}
+        pages = [repository.list_alerts(limit=2, offset=n, filters=query) for n in (0, 2)]
+        assert all(total == 4 for _, total in pages)
+        alerts = [item for items, _ in pages for item in items]
+        assert [item.severity for item in alerts] == expected
+        rows = list(repository.alert_export_rows(filters=query))
+        assert [row[0] for row in rows] == [item.id for item in alerts]
+        for row, item in zip(rows, alerts, strict=True):
+            assert row[-1] == item.occurred_at == NOW
+    for direction in ("asc", "desc"):
+        items, total = repository.list_alerts(
+            limit=10, offset=0, filters={"view": "all", "sort_by": "occurred_at",
+                                        "sort_dir": direction},
+        )
+        assert total == 5 and items[-1].occurred_at is None
+        assert all(item.occurred_at is not None for item in items[:-1])
+    items, total = repository.list_alerts(limit=10, offset=0, filters={"view": "all", "to": NOW})
+    assert total == 0 and not items
+    engine.dispose()
+
+
 def test_alert_filters_combine_device_with_active_and_legacy_operator_semantics() -> None:
     engine, factory = _factory()
     ids = _seed_api(factory)

@@ -94,6 +94,31 @@ export function romeInputFromUtc(value?: string | null): string {
   return `${valueParts.year}-${pad(valueParts.month)}-${pad(valueParts.day)}T${pad(valueParts.hour)}:${pad(valueParts.minute)}`
 }
 
+/** Both calendar days are inclusive. Move to the following calendar midnight
+ * before converting to UTC, including on 23- and 25-hour days. */
+export function romeCalendarRange(firstDay: string, lastDay: string) {
+  function midnight(day: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined
+    const utc = utcFromRomeInput(`${day}T00:00`)
+    if (!utc || romeInputFromUtc(utc) !== `${day}T00:00`) return undefined
+    return utc
+  }
+  const from = midnight(firstDay)
+  const last = midnight(lastDay)
+  if (!from || !last || firstDay > lastDay) return undefined
+  const following = shifted(parts(new Date(last)), 1)
+  if (following.year > 9999) return undefined
+  return { from, to: zonedToUtc(following).toISOString() }
+}
+
+export function romeCalendarDays(from: string | null, to: string | null) {
+  const end = to ? new Date(to).getTime() : NaN
+  return {
+    firstDay: romeInputFromUtc(from).slice(0, 10),
+    lastDay: Number.isFinite(end) ? romeInputFromUtc(new Date(end - 1).toISOString()).slice(0, 10) : '',
+  }
+}
+
 export function apiPeriodParams(
   source: URLSearchParams,
   defaultPreset: PeriodPreset = 'all',

@@ -3,8 +3,8 @@
 import base64
 import csv
 import hashlib
-import io
 import re
+import tempfile
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -16,6 +16,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.background import BackgroundTask
 
 from retailprintguard import __version__
 from retailprintguard.api.analyses import (
@@ -79,7 +80,9 @@ def _safe_download_name(value: str) -> str:
 
 
 def _csv_safe(value: object) -> object:
-    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+    if isinstance(value, str) and (
+        value.lstrip().startswith(_CSV_FORMULA_PREFIXES) or value.startswith(("\t", "\r", "\n"))
+    ):
         return "'" + value
     return value
 
@@ -119,6 +122,29 @@ def _utc_period(
             detail="Il parametro to deve essere successivo a from",
         )
     return normalized_from, normalized_to
+
+
+def _alert_filters(
+    severity: str | None = None,
+    rule: str | None = None,
+    alert_status: str | None = Query(default=None, alias="status"),
+    device_id: str | None = None,
+    operator_code: str | None = None,
+    view: Literal["operational", "archive", "all"] | None = None,
+    period_from: Annotated[datetime | None, Query(alias="from")] = None,
+    period_to: Annotated[datetime | None, Query(alias="to")] = None,
+    sort_by: Literal[
+        "occurred_at", "opened_at", "rule_code", "severity", "score",
+        "description", "status", "confidence",
+    ] = "opened_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
+) -> dict[str, Any]:
+    start, end = _utc_period(period_from, period_to)
+    return {
+        "severity": severity, "rule": rule, "status": alert_status,
+        "device_id": device_id, "operator_code": operator_code, "view": view,
+        "from": start, "to": end, "sort_by": sort_by, "sort_dir": sort_dir,
+    }
 
 
 class ApiContext:
@@ -953,84 +979,47 @@ def create_router(context: ApiContext) -> APIRouter:
         request: Request,
         user: Auditor,
         repo: Annotated[ApiRepository, Depends(repository)],
-        severity: str | None = None,
-        rule: str | None = None,
-        alert_status: str | None = Query(default=None, alias="status"),
-        device_id: str | None = None,
-        operator_code: str | None = None,
-        view: Literal["operational", "archive", "all"] | None = None,
-        period_from: Annotated[datetime | None, Query(alias="from")] = None,
-        period_to: Annotated[datetime | None, Query(alias="to")] = None,
+        filters: Annotated[dict[str, Any], Depends(_alert_filters)],
     ) -> StreamingResponse:
-        normalized_from, normalized_to = _utc_period(period_from, period_to)
-        items, _ = repo.list_alerts(
-            limit=10_000,
-            offset=0,
-            filters={
-                "severity": severity,
-                "rule": rule,
-                "status": alert_status,
-                "device_id": device_id,
-                "operator_code": operator_code,
-                "view": view,
-                "from": normalized_from,
-                "to": normalized_to,
-            },
+        # Finish the database snapshot and record the actual row count before download.
+        buffer = tempfile.SpooledTemporaryFile(  # noqa: SIM115 - closed after HTTP streaming
+            max_size=1024 * 1024, mode="w+", newline="", encoding="utf-8"
         )
-        buffer = io.StringIO(newline="")
-        writer = csv.writer(buffer)
-        writer.writerow(
-            ["id", "regola", "severita", "punteggio", "stato", "aperto_il", "descrizione"]
-        )
-        for item in items:
-            writer.writerow(
-                [_csv_safe(value) for value in [
-                    item.id,
-                    item.rule_code,
-                    item.severity,
-                    item.score,
-                    item.status,
-                    item.opened_at.isoformat(),
-                    item.description,
-                ]]
+        try:
+            buffer.write("\ufeff")
+            writer = csv.writer(buffer)
+            writer.writerow([
+                "id", "regola", "severita", "punteggio", "stato", "aperto_il", "descrizione",
+                "confidenza", "data_transazione",
+            ])
+            count = 0
+            for row in repo.alert_export_rows(filters=filters):
+                writer.writerow([
+                    value.isoformat() if isinstance(value, datetime) else _csv_safe(value)
+                    for value in row
+                ])
+                count += 1
+            buffer.seek(0)
+            audit(request, repo, user, "ALERT_EXPORT", "fraud_alert", count=count)
+            return StreamingResponse(
+                iter(lambda: buffer.read(64 * 1024), ""),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="alert-antifrode.csv"'},
+                background=BackgroundTask(buffer.close),
             )
-        audit(request, repo, user, "ALERT_EXPORT", "fraud_alert", count=len(items))
-        return StreamingResponse(
-            iter([buffer.getvalue().encode("utf-8-sig")]),
-            media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="alert-antifrode.csv"'},
-        )
+        except BaseException:
+            buffer.close()
+            raise
 
     @router.get("/alerts", response_model=Page[AlertView], tags=["alerts"])
     def alerts(
         _: AnyUser,
         repo: Annotated[ApiRepository, Depends(repository)],
+        filters: Annotated[dict[str, Any], Depends(_alert_filters)],
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
-        severity: str | None = None,
-        rule: str | None = None,
-        alert_status: str | None = Query(default=None, alias="status"),
-        device_id: str | None = None,
-        operator_code: str | None = None,
-        view: Literal["operational", "archive", "all"] | None = None,
-        period_from: Annotated[datetime | None, Query(alias="from")] = None,
-        period_to: Annotated[datetime | None, Query(alias="to")] = None,
     ) -> Page[AlertView]:
-        normalized_from, normalized_to = _utc_period(period_from, period_to)
-        items, total = repo.list_alerts(
-            limit=limit,
-            offset=offset,
-            filters={
-                "severity": severity,
-                "rule": rule,
-                "status": alert_status,
-                "device_id": device_id,
-                "operator_code": operator_code,
-                "view": view,
-                "from": normalized_from,
-                "to": normalized_to,
-            },
-        )
+        items, total = repo.list_alerts(limit=limit, offset=offset, filters=filters)
         return Page(items=items, total=total, limit=limit, offset=offset)
 
     @router.get("/alerts/{alert_id}", response_model=AlertView, tags=["alerts"])

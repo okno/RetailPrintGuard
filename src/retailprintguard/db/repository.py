@@ -66,7 +66,7 @@ from retailprintguard.api.schemas import (
     UserPrincipal,
 )
 from retailprintguard.common.config import Settings
-from retailprintguard.common.domain import AlertStatus, DocumentType, ReceiptHeader
+from retailprintguard.common.domain import AlertSeverity, AlertStatus, DocumentType, ReceiptHeader
 from retailprintguard.common.hashchain import ZERO_HASH, chained_hash
 from retailprintguard.common.service_mode import classify_service_mode
 from retailprintguard.db.models import (
@@ -1815,6 +1815,67 @@ def _alert_has_operator(operator_code: str) -> Any:
         .correlate(FraudAlert)
         .exists()
     )
+
+
+def _filtered_alerts(filters: dict[str, Any]) -> Select[Any]:
+    statement: Select[Any] = (
+        select(FraudAlert).select_from(FraudAlert)
+        .join(FraudRuleVersion)
+        .join(FraudRule)
+        .where(FraudAlert.is_canonical.is_(True))
+    )
+    if filters.get("severity"):
+        statement = statement.where(FraudAlert.severity == str(filters["severity"]))
+    if filters.get("status"):
+        statement = statement.where(FraudAlert.status == str(filters["status"]))
+    if filters.get("view") == "operational":
+        statement = statement.where(
+            FraudAlert.status.in_(OPERATIONAL_ALERT_STATES)
+        )
+    elif filters.get("view") == "archive":
+        statement = statement.where(FraudAlert.status.in_(ARCHIVED_ALERT_STATES))
+    if filters.get("view") == "operational":
+        occurrence = _latest_transaction_occurrences()
+        join_key = occurrence.c.transaction_id == FraudAlert.transaction_id
+    else:
+        occurrence = _historical_correlation_occurrences()
+        join_key = occurrence.c.correlation_id == FraudAlert.correlation_id
+    occurred_at = occurrence.c.occurred_at
+    statement = statement.outerjoin(occurrence, join_key).add_columns(occurred_at)
+    if filters.get("from") is not None:
+        statement = statement.where(occurred_at >= filters["from"])
+    if filters.get("to") is not None:
+        statement = statement.where(occurred_at < filters["to"])
+    if filters.get("rule"):
+        statement = statement.where(FraudRule.code == str(filters["rule"]))
+    if filters.get("device_id"):
+        statement = statement.where(
+            _alert_has_device(str(filters["device_id"]))
+        )
+    if filters.get("operator_code"):
+        statement = statement.where(
+            _alert_has_operator(str(filters["operator_code"]))
+        )
+    columns = {
+        "occurred_at": occurred_at,
+        "opened_at": FraudAlert.opened_at,
+        "rule_code": FraudRule.code,
+        "severity": case(
+            {level.value: rank for rank, level in enumerate(AlertSeverity)},
+            value=FraudAlert.severity,
+            else_=-1,
+        ),
+        "score": FraudAlert.score,
+        "description": FraudAlert.description,
+        "status": FraudAlert.status,
+        "confidence": FraudAlert.confidence,
+    }
+    sort_by = filters.get("sort_by", "opened_at")
+    column = columns[sort_by]
+    if sort_by == "occurred_at":
+        statement = statement.order_by(occurred_at.is_(None))
+    order = column.asc() if filters.get("sort_dir") == "asc" else column.desc()
+    return statement.order_by(order, FraudAlert.id.asc())
 
 
 class SqlAlchemyApiRepository:
@@ -4522,7 +4583,8 @@ class SqlAlchemyApiRepository:
             return None if correlation is None else self._transaction_view(session, correlation)
 
     def _alert_views(
-        self, session: Session, alerts: Sequence[FraudAlert], *, include_details: bool
+        self, session: Session, alerts: Sequence[FraudAlert], *, include_details: bool,
+        occurrences: dict[UUID, datetime | None] | None = None,
     ) -> list[AlertView]:
         if not alerts:
             return []
@@ -4594,6 +4656,7 @@ class SqlAlchemyApiRepository:
                     score=alert.score,
                     status=alert.status,
                     opened_at=alert.opened_at,
+                    occurred_at=occurrences.get(alert.id) if occurrences else None,
                     transaction_id=alert.transaction_id,
                     device_ids=sorted(devices_by_correlation.get(alert.correlation_id, set())),
                     document_ids=documents_by_correlation.get(alert.correlation_id, []),
@@ -4647,68 +4710,31 @@ class SqlAlchemyApiRepository:
         self, *, limit: int, offset: int, filters: dict[str, Any]
     ) -> tuple[list[AlertView], int]:
         limit, offset = _page(limit, offset)
-        with self._read() as session:
-            statement: Select[Any] = (
-                select(FraudAlert)
-                .join(FraudRuleVersion)
-                .join(FraudRule)
-                .where(FraudAlert.is_canonical.is_(True))
-            )
-            if filters.get("severity"):
-                statement = statement.where(FraudAlert.severity == str(filters["severity"]))
-            if filters.get("status"):
-                statement = statement.where(FraudAlert.status == str(filters["status"]))
-            if filters.get("view") == "operational":
-                statement = statement.where(
-                    FraudAlert.status.in_(OPERATIONAL_ALERT_STATES)
+        with self._snapshot_read() as session:
+            statement = _filtered_alerts(filters)
+            count = session.scalar(
+                select(func.count()).select_from(
+                    statement.with_only_columns(FraudAlert.id).order_by(None).subquery()
                 )
-            elif filters.get("view") == "archive":
-                statement = statement.where(FraudAlert.status.in_(ARCHIVED_ALERT_STATES))
-            if filters.get("from") is not None or filters.get("to") is not None:
-                if filters.get("view") == "operational":
-                    alert_occurrence = _latest_transaction_occurrences()
-                    statement = statement.join(
-                        alert_occurrence,
-                        alert_occurrence.c.transaction_id == FraudAlert.transaction_id,
-                    )
-                else:
-                    alert_occurrence = _historical_correlation_occurrences()
-                    statement = statement.join(
-                        alert_occurrence,
-                        alert_occurrence.c.correlation_id == FraudAlert.correlation_id,
-                    )
-                if filters.get("from") is not None:
-                    statement = statement.where(
-                        alert_occurrence.c.occurred_at >= filters["from"]
-                    )
-                if filters.get("to") is not None:
-                    statement = statement.where(
-                        alert_occurrence.c.occurred_at < filters["to"]
-                    )
-            if filters.get("rule"):
-                statement = statement.where(FraudRule.code == str(filters["rule"]))
-            if filters.get("device_id"):
-                statement = statement.where(
-                    _alert_has_device(str(filters["device_id"]))
-                )
-            if filters.get("operator_code"):
-                statement = statement.where(
-                    _alert_has_operator(str(filters["operator_code"]))
-                )
-            count = (
-                session.scalar(
-                    select(func.count()).select_from(statement.order_by(None).subquery())
-                )
-                or 0
-            )
-            alerts = (
-                session.scalars(
-                    statement.order_by(FraudAlert.opened_at.desc()).limit(limit).offset(offset)
-                )
-                .unique()
-                .all()
-            )
-            return self._alert_views(session, alerts, include_details=False), count
+            ) or 0
+            rows = session.execute(statement.limit(limit).offset(offset)).all()
+            return self._alert_views(
+                session,
+                [alert for alert, _ in rows],
+                include_details=False,
+                occurrences={alert.id: occurred_at for alert, occurred_at in rows},
+            ), count
+
+    def alert_export_rows(self, *, filters: dict[str, Any]) -> Iterator[tuple[Any, ...]]:
+        statement = _filtered_alerts(filters)
+        statement = statement.with_only_columns(
+            FraudAlert.id, FraudRule.code, FraudAlert.severity, FraudAlert.score,
+            FraudAlert.status, FraudAlert.opened_at, FraudAlert.description,
+            FraudAlert.confidence, statement.selected_columns.occurred_at,
+        ).execution_options(yield_per=500)
+        with self._snapshot_read() as session:
+            for row in session.execute(statement):
+                yield tuple(row)
 
     def get_alert(self, alert_id: UUID) -> AlertView | None:
         with self._read() as session:

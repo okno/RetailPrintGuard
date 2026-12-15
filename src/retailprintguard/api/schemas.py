@@ -411,6 +411,7 @@ class AlertView(BaseModel):
     score: int
     status: str
     opened_at: datetime
+    occurred_at: datetime | None = None
     transaction_id: UUID | None = None
     device_ids: list[str] = Field(default_factory=list)
     document_ids: list[UUID] = Field(default_factory=list)

@@ -84,8 +84,7 @@ tramite il repository.
 | `GET /system/health` | pubblico | stato API/database/spool |
 
 I massimi server-side sono 500 elementi per sessioni/job/alert e 200 per
-documenti/ordini/transazioni/ricerca/import. L'export è limitato internamente a
-10.000 alert.
+documenti/ordini/transazioni/ricerca/import.
 
 ## Periodi e viste alert
 
@@ -100,6 +99,17 @@ delle classificazioni storiche senza reinserirli nelle metriche operative. La
 webapp aggiunge `view=operational` per default; archivio e vista completa sono
 richieste esplicite. I client API devono inviare `view` quando vogliono un
 perimetro non ambiguo.
+
+Nell'elenco alert il campo `occurred_at` è la data della transazione usata da
+`from` e `to`. La vista operativa usa l'ultima correlazione valida della transazione.
+Le altre viste usano la correlazione associata all'alert. Una data assente è
+`null` e viene esclusa dai periodi delimitati. `opened_at` è l'apertura dell'alert.
+L'elenco e il CSV accettano `sort_by` (`occurred_at`, `opened_at`, `rule_code`,
+`severity`, `score`, `description`, `status`, `confidence`) e `sort_dir` (`asc`,
+`desc`). L'ordine iniziale è `opened_at desc`. La severità cresce da LOW a
+CRITICAL, le date assenti sono in fondo e l'ID risolve le parità. Il CSV comprende
+tutti gli alert canonici selezionati con gli stessi filtri e ordine dell'elenco.
+Il registro di audit riporta il numero di righe esportate.
 
 La dashboard web applica per default gli ultimi sette giorni di calendario e
 invia sempre i due estremi all'API. L'endpoint non inventa un periodo quando

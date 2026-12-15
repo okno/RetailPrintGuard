@@ -370,6 +370,7 @@ export interface Transaction {
 
 export interface AlertRecord {
   id: string
+  occurred_at?: string | null
   rule_code: string
   severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
   score: number

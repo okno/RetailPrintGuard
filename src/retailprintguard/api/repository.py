@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -104,6 +104,8 @@ class ApiRepository(Protocol):
     def list_alerts(
         self, *, limit: int, offset: int, filters: dict[str, Any]
     ) -> tuple[list[AlertView], int]: ...
+
+    def alert_export_rows(self, *, filters: dict[str, Any]) -> Iterable[Sequence[Any]]: ...
 
     def get_alert(self, alert_id: UUID) -> AlertView | None: ...
 
@@ -219,6 +221,9 @@ class EmptyRepository:
     def get_transaction(self, transaction_id: UUID) -> TransactionView | None:
         del transaction_id
         return None
+
+    def alert_export_rows(self, *, filters: dict[str, Any]) -> Iterable[Sequence[Any]]:
+        return ()
 
     def get_alert(self, alert_id: UUID) -> AlertView | None:
         del alert_id
