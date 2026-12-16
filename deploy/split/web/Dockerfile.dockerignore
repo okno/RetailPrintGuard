@@ -1,0 +1,11 @@
+**
+!frontend/package.json
+!frontend/pnpm-lock.yaml
+!frontend/pnpm-workspace.yaml
+!frontend/index.html
+!frontend/tsconfig*.json
+!frontend/vite.config.ts
+!frontend/src/**/*.ts
+!frontend/src/**/*.tsx
+!deploy/split/web/nginx.conf.template
+!deploy/split/web/start.sh

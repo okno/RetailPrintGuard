@@ -1,0 +1,16 @@
+# Copiare come /etc/retailprintguard/site.conf sull'host Docker esterno.
+# Formato KEY=value; usare percorsi assoluti. Non inserire password o token.
+
+# Host del frontend. Per accesso remoto, scegliere un IP assegnato a questo
+# host e raggiungibile dai client (es. interfaccia VPN). TCP/WEB_PORT usa HTTPS.
+WEB_BIND_IP=127.0.0.1
+WEB_PORT=8443
+WEB_TLS_DIR=/etc/retailprintguard/web-tls
+WEB_IMAGE=retailprintguard/web:local
+
+# Origine raggiungibile DAL container web, senza path e senza /api/v1.
+# Per una CA interna copiare core-ca.pem in WEB_TLS_DIR.
+CORE_API_ORIGIN=https://core.example.invalid
+CORE_API_ALLOW_HTTP=false
+# Nome TLS opzionale quando l'origine è un IP e il certificato copre un DNS.
+CORE_API_TLS_NAME=

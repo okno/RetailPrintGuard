@@ -1,0 +1,81 @@
+worker_processes auto;
+pid /tmp/rpg-nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 512; }
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    server_tokens off;
+    # Request URLs and query strings can contain business identifiers.
+    log_format web '$time_iso8601 $request_id $request_method $status $body_bytes_sent';
+    access_log /dev/stdout web;
+    client_body_temp_path /tmp/nginx-client;
+    proxy_temp_path /tmp/nginx-proxy;
+    fastcgi_temp_path /tmp/nginx-fastcgi;
+    uwsgi_temp_path /tmp/nginx-uwsgi;
+    scgi_temp_path /tmp/nginx-scgi;
+    client_max_body_size 1m;
+    limit_req_zone $binary_remote_addr zone=login:1m rate=5r/m;
+
+    server {
+        listen 8443 ssl;
+        server_name _;
+        root /srv/web;
+        ssl_certificate /run/tls/fullchain.pem;
+        ssl_certificate_key /run/tls/privkey.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_session_tickets off;
+
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy no-referrer always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+        add_header X-Correlation-ID $request_id always;
+
+        # Compose's bridge DNS resolves the configured name again after its TTL.
+        resolver 127.0.0.11;
+        resolver_timeout 5s;
+        set $core_origin "${CORE_API_ORIGIN}";
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host ${RPG_CORE_HOST};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header X-Correlation-ID $request_id;
+        proxy_hide_header X-Correlation-ID;
+        proxy_ssl_server_name on;
+        proxy_ssl_name ${RPG_CORE_HOST};
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 5;
+        proxy_ssl_trusted_certificate ${RPG_CA_FILE};
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+        proxy_buffering off;
+
+        location = /api/v1/auth/login {
+            limit_req zone=login burst=5 nodelay;
+            limit_req_status 429;
+            proxy_pass $core_origin$request_uri;
+        }
+        location /api/v1/ { proxy_pass $core_origin$request_uri; }
+        location /api/ { return 404; }
+        location ~ /\. { deny all; }
+        location = /index.html { expires -1; }
+        location /assets/ { expires 1y; try_files $uri =404; }
+        location / { try_files $uri /index.html; }
+    }
+    server {
+        listen 127.0.0.1:8082;
+        access_log off;
+        location = /healthz { return 204; }
+        location / { return 404; }
+    }
+}

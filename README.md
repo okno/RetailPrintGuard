@@ -58,6 +58,10 @@ in una dipendenza sincrona della stampa.
 
 ## Avvio per sviluppo
 
+Per eseguire il frontend HTTPS su un host Docker esterno e usare il core già
+installato sul server Debian, seguire la [guida al frontend separato](deploy/split/README.md).
+Un solo file `site.conf` imposta l’IP e la porta web, l’indirizzo del core e i certificati.
+
 ```bash
 python -m venv .venv
 . .venv/bin/activate

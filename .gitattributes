@@ -4,6 +4,8 @@
 *.service text eol=lf
 *.timer text eol=lf
 *.target text eol=lf
+deploy/split/**/Dockerfile text eol=lf
+deploy/split/*.conf.example text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
 *.toml text eol=lf

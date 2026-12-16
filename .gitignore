@@ -2,6 +2,8 @@
 .env.*
 !.env.example
 config/retailprintguard.yaml
+site.conf
+deploy/split/local/
 *.py[cod]
 __pycache__/
 .pytest_cache/

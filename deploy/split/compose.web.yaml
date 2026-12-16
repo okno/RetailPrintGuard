@@ -1,0 +1,35 @@
+name: retailprintguard-web
+services:
+  web:
+    image: ${WEB_IMAGE:-retailprintguard/web:local}
+    build:
+      context: ../..
+      dockerfile: deploy/split/web/Dockerfile
+    environment:
+      CORE_API_ORIGIN: ${CORE_API_ORIGIN:?Configure CORE_API_ORIGIN in site.conf}
+      CORE_API_ALLOW_HTTP: "${CORE_API_ALLOW_HTTP:-false}"
+      CORE_API_TLS_NAME: "${CORE_API_TLS_NAME:-}"
+    ports:
+      - target: 8443
+        published: "${WEB_PORT:-8443}"
+        host_ip: "${WEB_BIND_IP:-127.0.0.1}"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: ${WEB_TLS_DIR:?Configure WEB_TLS_DIR in site.conf}
+        target: /run/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
