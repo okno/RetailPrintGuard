@@ -1,7 +1,9 @@
 import { DnsOutlined, PrintOutlined, StorageOutlined } from '@mui/icons-material'
 import { Alert, Box, Card, CardContent, Grid, LinearProgress, Typography } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
-import { api, scopedQueryKey } from '../api/client'
+import { api, scopedQueryKey, session } from '../api/client'
+import { fetchBeepers } from '../beepers'
+import { DeviceBeeper } from '../components/DeviceBeeper'
 import { PageHeader } from '../components/PageHeader'
 import { ErrorState, LoadingState } from '../components/State'
 import { StatusChip } from '../components/StatusChip'
@@ -14,13 +16,24 @@ const bytes = new Intl.NumberFormat('it-IT', { notation: 'compact', style: 'unit
 
 export function DevicesPage() {
   const query = useQuery({ queryKey: scopedQueryKey('devices'), queryFn: () => api<Device[]>('/devices'), refetchInterval: 10_000 })
+  const isAdmin = session().user?.roles.includes('ADMIN') ?? false
+  const beepers = useQuery({
+    queryKey: scopedQueryKey('beepers'),
+    queryFn: fetchBeepers,
+    enabled: isAdmin,
+    refetchInterval: query => query.state.data?.length === 0 ? false : 15_000,
+  })
+  const profiles = new Map(beepers.data?.map(profile => [profile.device_id, profile]))
   return (
     <>
       <PageHeader title="Stato dispositivi" subtitle="Connettività, code locali e ultime attività delle stampanti comande e fiscali configurate." />
+      {isAdmin && beepers.error && <Alert severity="warning" sx={{ mb: 2 }}>Impostazioni beeper non disponibili. {beepers.error.message}</Alert>}
       {query.isLoading ? <LoadingState /> : query.error ? <ErrorState error={query.error} /> : (
         <Grid container spacing={2.2}>
-          {query.data?.map((device) => (
-            <Grid key={device.id} size={{ xs: 12, md: 6 }}>
+          {query.data?.map((device) => {
+            const profile = profiles.get(device.id)
+            const label = deviceLabel(device.id, query.data)
+            return <Grid key={device.id} size={{ xs: 12, md: 6 }}>
               <Card sx={{ height: '100%' }}>
                 <CardContent>
                   <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, mb: 2 }}>
@@ -28,7 +41,7 @@ export function DevicesPage() {
                       {device.type === 'rch' ? <DnsOutlined /> : <PrintOutlined />}
                     </Box>
                     <Box sx={{ flex: 1 }}>
-                      <Typography variant="h2">{deviceLabel(device.id, query.data)}</Typography>
+                      <Typography variant="h2">{label}</Typography>
                       <Typography variant="body2" color="text.secondary">{device.id} · {device.type.toUpperCase()}</Typography>
                       {(device.department || device.role) && <Typography variant="body2" color="text.secondary">
                         {[device.department, device.role].filter(Boolean).join(' · ')}
@@ -57,11 +70,12 @@ export function DevicesPage() {
                     <Typography variant="body2" fontWeight={700}>{device.pending_jobs} job pendenti</Typography>
                   </Box>
                   <LinearProgress variant="determinate" value={Math.min(100, device.pending_jobs * 5)} color={device.pending_jobs > 10 ? 'warning' : 'primary'} sx={{ mt: 1, height: 6, borderRadius: 4 }} />
+                  {isAdmin && profile && <DeviceBeeper label={label} profile={profile} />}
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>Servizio {device.service_version ?? 'versione non disponibile'} · configurazione sensibile omessa</Typography>
                 </CardContent>
               </Card>
             </Grid>
-          ))}
+          })}
         </Grid>
       )}
     </>

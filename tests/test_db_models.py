@@ -33,6 +33,7 @@ from retailprintguard.db.types import UUIDBinary
 REQUIRED_TABLES = {
     "active_parser_versions",
     "analysis_watermarks",
+    "beeper_profiles",
     "devices",
     "device_status",
     "proxy_sessions",

@@ -19,11 +19,11 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import JSON, Select, and_, case, func, or_, select, text
+from sqlalchemy import JSON, Select, and_, case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
@@ -39,11 +39,14 @@ from retailprintguard.api.discounts import (
     DiscountSummary,
     analyze_sale_document_discounts,
 )
-from retailprintguard.api.repository import RawArtifact, RepositoryUnavailable
+from retailprintguard.api.repository import BeeperConflict, RawArtifact, RepositoryUnavailable
 from retailprintguard.api.schemas import (
     AlertUpdate,
     AlertView,
     AuditEntry,
+    BeeperPattern,
+    BeeperUpdate,
+    BeeperView,
     DashboardTakeawayCounts,
     DashboardTrafficBucket,
     DashboardTrafficTrend,
@@ -65,6 +68,7 @@ from retailprintguard.api.schemas import (
     TransactionView,
     UserPrincipal,
 )
+from retailprintguard.common.beeper import has_order_beeper
 from retailprintguard.common.config import Settings
 from retailprintguard.common.domain import AlertSeverity, AlertStatus, DocumentType, ReceiptHeader
 from retailprintguard.common.hashchain import ZERO_HASH, chained_hash
@@ -73,6 +77,7 @@ from retailprintguard.db.models import (
     ActiveParserVersion,
     AnalysisWatermark,
     AuditLog,
+    BeeperProfile,
     Device,
     DeviceStatus,
     Document,
@@ -1887,6 +1892,7 @@ class SqlAlchemyApiRepository:
         *,
         spool_metric_stale_after: timedelta = DEFAULT_SPOOL_METRIC_STALE_AFTER,
         spool_warning_bytes: int = DEFAULT_SPOOL_WARNING_BYTES,
+        beeper_ids: tuple[str, ...] = (),
     ) -> None:
         if spool_metric_stale_after <= timedelta(0):
             raise ValueError("spool metric freshness window must be positive")
@@ -1896,6 +1902,7 @@ class SqlAlchemyApiRepository:
         self._passwords = PasswordService()
         self._spool_metric_stale_after = spool_metric_stale_after
         self._spool_warning_bytes = spool_warning_bytes
+        self._beeper_ids = beeper_ids
 
     @classmethod
     def from_url(
@@ -1904,11 +1911,13 @@ class SqlAlchemyApiRepository:
         *,
         spool_metric_stale_after: timedelta = DEFAULT_SPOOL_METRIC_STALE_AFTER,
         spool_warning_bytes: int = DEFAULT_SPOOL_WARNING_BYTES,
+        beeper_ids: tuple[str, ...] = (),
     ) -> SqlAlchemyApiRepository:
         return cls(
             session_factory(create_db_engine(database_url)),
             spool_metric_stale_after=spool_metric_stale_after,
             spool_warning_bytes=spool_warning_bytes,
+            beeper_ids=beeper_ids,
         )
 
     @contextmanager
@@ -2509,6 +2518,78 @@ class SqlAlchemyApiRepository:
             and status.last_connection_at is not None
             and status.last_connection_at >= now - DEVICE_ACTIVITY_STALE_AFTER
         )
+
+    def list_beepers(self) -> list[BeeperView]:
+        with self._read() as session:
+            rows = session.scalars(
+                select(BeeperProfile)
+                .where(BeeperProfile.device_id.in_(self._beeper_ids))
+                .order_by(BeeperProfile.device_id)
+            )
+            return [BeeperView.model_validate(row, from_attributes=True) for row in rows]
+
+    def _beeper_profile(self, session: Session, device_id: str) -> BeeperProfile:
+        if device_id not in self._beeper_ids:
+            raise LookupError(device_id)
+        row = session.get(BeeperProfile, device_id, with_for_update=True)
+        if row is None:
+            raise RepositoryUnavailable("Beeper settings not published yet")
+        return row
+
+    def update_beeper(self, device_id: str, body: BeeperUpdate, entry: AuditEntry) -> BeeperView:
+        with self._write() as session:
+            row = self._beeper_profile(session, device_id)
+            previous = BeeperView.model_validate(row, from_attributes=True)
+            new = BeeperView(**body.model_dump(), device_id=device_id)
+            new.revision += 1
+            result = session.execute(
+                update(BeeperProfile)
+                .where(
+                    BeeperProfile.device_id == device_id,
+                    BeeperProfile.revision == body.revision,
+                )
+                .values(**new.model_dump(exclude={"device_id"}))
+            )
+            if result.rowcount != 1:
+                raise BeeperConflict
+            entry.metadata.update(previous=previous.model_dump(), current=new.model_dump())
+            self._append_audit_session(session, entry)
+            return new
+
+    def request_beeper_test(
+        self, device_id: str, pattern: BeeperPattern, entry: AuditEntry
+    ) -> UUID:
+        with self._write() as session:
+            self._beeper_profile(session, device_id)
+            now = datetime.now(UTC)
+            test_id = uuid4()
+            result = session.execute(
+                update(BeeperProfile)
+                .where(
+                    BeeperProfile.device_id == device_id,
+                    or_(
+                        BeeperProfile.test_requested_at.is_(None),
+                        BeeperProfile.test_requested_at <= now - timedelta(seconds=5),
+                    ),
+                )
+                .values(
+                    test_id=test_id, test_requested_at=now,
+                    test_pattern=pattern.model_dump(), test_status="queued",
+                )
+            )
+            if result.rowcount != 1:
+                raise BeeperConflict
+            entry.metadata.update(test_id=str(test_id), **pattern.model_dump())
+            self._append_audit_session(session, entry)
+            return test_id
+
+    def beeper_test_status(self, device_id: str, test_id: UUID) -> str | None:
+        with self._read() as session:
+            return session.scalar(
+                select(BeeperProfile.test_status).where(
+                    BeeperProfile.device_id == device_id, BeeperProfile.test_id == test_id
+                )
+            )
 
     def list_devices(self) -> Sequence[DeviceView]:
         with self._read() as session:
@@ -6226,6 +6307,7 @@ def create_api_repository(settings: Settings) -> SqlAlchemyApiRepository:
         settings.database_url().get_secret_value(),
         spool_metric_stale_after=timedelta(seconds=freshness_seconds),
         spool_warning_bytes=settings.ingestion.spool_warning_bytes,
+        beeper_ids=tuple(device.id for device in settings.devices if has_order_beeper(device)),
     )
 
 

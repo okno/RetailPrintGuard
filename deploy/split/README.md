@@ -2,6 +2,14 @@
 
 Il browser si collega in HTTPS all’host Docker. Il container serve le pagine React e inoltra `/api/v1/` al server Debian su cui gira RetailPrintGuard. Quel server esegue core, acquisizione dalle stampanti, parser, database ed esportazioni. Anche il login del frontend esterno usa gli utenti e i ruoli esistenti. Questo deployment si esegue sul solo host web.
 
+## Beeper delle stampanti Comande
+
+Il frontend esterno e la versione all-in-one usano gli stessi profili. Per
+configurare e provare i segnali da **Dispositivi** serve un account ADMIN e il
+core dalla versione 0.5.15 con la migrazione applicata e il parser attivo.
+Il container web comunica con l'API del core. Il parser in sede invia il
+segnale alla stampante configurata.
+
 ## Configurazione
 
 Copiare [site.conf.example](site.conf.example) come `/etc/retailprintguard/site.conf` sull’host Docker. Il file contiene coppie `NOME=valore`.

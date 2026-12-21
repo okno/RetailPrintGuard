@@ -67,6 +67,29 @@ class Device(Base):
     )
 
 
+class BeeperProfile(Base):
+    """Revision zero mirrors parser.env. A web edit owns only this printer's pattern."""
+
+    __tablename__ = "beeper_profiles"
+    TEST_TTL_SECONDS = 3
+    __table_args__ = (
+        CheckConstraint("count BETWEEN 1 AND 63", name="count_range"),
+        CheckConstraint("on_ms BETWEEN 0 AND 25500 AND on_ms % 100 = 0", name="on_range"),
+        CheckConstraint("off_ms BETWEEN 0 AND 25500 AND off_ms % 100 = 0", name="off_range"),
+    )
+
+    device_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+    on_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    off_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    test_id: Mapped[UUID | None] = mapped_column(UUIDBinary())
+    test_requested_at: Mapped[Any | None] = mapped_column(UTCDateTime())
+    test_pattern: Mapped[dict[str, int] | None] = mapped_column(JSON(none_as_null=True))
+    test_status: Mapped[str | None] = mapped_column(String(16))
+
+
 class DeviceStatus(Base):
     __tablename__ = "device_status"
     __table_args__ = (Index("ix_device_status_device_observed", "device_id", "observed_at"),)

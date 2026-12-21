@@ -240,3 +240,118 @@ def test_disabled_dispatcher_starts_no_delivery() -> None:
         assert dispatcher.drain(0) is True
     finally:
         dispatcher.close()
+
+
+def test_managed_profiles_override_and_restore_site_selection_without_duplicates() -> None:
+    calls: list[tuple[str, bytes]] = []
+
+    def sender(target: PosBeeperTarget, command: bytes, _timeout: float) -> None:
+        calls.append((target.device_id, command))
+
+    first = PosBeeperTarget("pos_1", "192.0.2.10", 9100)
+    second = PosBeeperTarget("pos_2", "192.0.2.20", 9100)
+    site = PosBeeperConfiguration(enabled=True, printer_selectors=frozenset({"2"}))
+    custom = PosBeeperConfiguration(enabled=True, count=2, on_ms=500, off_ms=100)
+    dispatcher = PosBeeperDispatcher(site, (first, second), sender=sender, managed=True)
+    try:
+        assert not dispatcher.supports("pos_1")
+        assert dispatcher.supports("pos_2")
+        dispatcher.set_profiles({"pos_1": custom, "unknown": custom})
+        assert not dispatcher.supports("unknown")
+        assert dispatcher.enqueue("pos_1", event_id="same-job")
+        assert dispatcher.enqueue("pos_2", event_id="same-job")
+        assert dispatcher.drain(1)
+        assert sorted(calls) == [("pos_1", custom.command), ("pos_2", site.command)]
+
+        dispatcher.set_profiles({"pos_2": PosBeeperConfiguration(enabled=False)})
+        assert not dispatcher.supports("pos_1")
+        assert not dispatcher.enqueue("pos_2")
+        dispatcher.set_profiles({})
+        assert not dispatcher.enqueue("pos_2", event_id="same-job")
+        assert dispatcher.enqueue("pos_2", event_id="next-job")
+        assert dispatcher.drain(1)
+        assert len(calls) == 3
+        assert calls[-1] == ("pos_2", site.command)
+    finally:
+        dispatcher.close()
+
+
+def test_disabled_site_can_enable_one_live_spool_profile(tmp_path: Path) -> None:
+    calls: list[bytes] = []
+    dispatcher = PosBeeperDispatcher(
+        PosBeeperConfiguration(enabled=False),
+        (PosBeeperTarget("pos_2", "192.0.2.20", 9100),),
+        sender=lambda _target, command, _timeout: calls.append(command),
+        managed=True,
+    )
+    try:
+        watcher = PosSpoolBeeperWatcher(tmp_path, ("pos_2",), dispatcher)
+        _partial_job(tmp_path, "pos_2", "job", b"\x1b@COMANDA N. C-1\n1x Pizza\n\x1dV\x00")
+        watcher.scan_once()
+        assert calls == []
+        profile = PosBeeperConfiguration(enabled=True, count=1, on_ms=400)
+        dispatcher.set_profiles({"pos_2": profile})
+        watcher.scan_once()
+        assert dispatcher.drain(1)
+        assert calls == [profile.command]
+        assert not dispatcher.enqueue("pos_2", event_id="job")
+    finally:
+        dispatcher.close()
+
+
+def test_disabling_discards_pending_orders_even_if_reenabled_before_delivery() -> None:
+    started = Event()
+    release = Event()
+    calls: list[bytes] = []
+
+    def sender(_target: PosBeeperTarget, command: bytes, _timeout: float) -> None:
+        calls.append(command)
+        started.set()
+        release.wait(2)
+
+    dispatcher = PosBeeperDispatcher(
+        PosBeeperConfiguration(enabled=True),
+        (PosBeeperTarget("pos_2", "192.0.2.20", 9100),),
+        sender=sender,
+        managed=True,
+    )
+    try:
+        assert dispatcher.enqueue("pos_2")
+        assert started.wait(1)
+        assert dispatcher.enqueue("pos_2")
+        dispatcher.set_profiles({"pos_2": PosBeeperConfiguration(enabled=False)})
+        assert not dispatcher.enqueue("pos_2")
+        dispatcher.set_profiles({})
+        release.set()
+        assert dispatcher.drain(1)
+        assert len(calls) == 1
+    finally:
+        release.set()
+        dispatcher.close()
+
+
+def test_preview_only_contacts_known_target_and_preserves_disabled_profile() -> None:
+    calls: list[tuple[PosBeeperTarget, bytes, float]] = []
+
+    def sender(target: PosBeeperTarget, command: bytes, timeout: float) -> None:
+        calls.append((target, command, timeout))
+        if len(calls) == 2:
+            raise TimeoutError("synthetic failure")
+
+    device = PosBeeperTarget("pos_2", "192.0.2.20", 9100)
+    dispatcher = PosBeeperDispatcher(
+        PosBeeperConfiguration(enabled=False, connect_timeout_seconds=0.5),
+        (device,),
+        sender=sender,
+        managed=True,
+    )
+    pattern = PosBeeperConfiguration(count=4, on_ms=200, off_ms=300)
+    try:
+        assert not dispatcher.send_test("unknown", pattern)
+        assert dispatcher.send_test("pos_2", pattern)
+        assert not dispatcher.send_test("pos_2", pattern)
+        assert not dispatcher.enqueue("pos_2")
+        assert calls == [(device, pattern.command, 0.5)] * 2
+    finally:
+        dispatcher.close()
+    assert not dispatcher.send_test("pos_2", pattern)

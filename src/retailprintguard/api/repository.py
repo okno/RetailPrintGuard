@@ -11,6 +11,9 @@ from retailprintguard.api.schemas import (
     AlertUpdate,
     AlertView,
     AuditEntry,
+    BeeperPattern,
+    BeeperUpdate,
+    BeeperView,
     DashboardTrafficTrend,
     DashboardView,
     DeviceView,
@@ -59,6 +62,18 @@ class ApiRepository(Protocol):
     def diagnostics(self) -> DiagnosticsView: ...
 
     def list_devices(self) -> Sequence[DeviceView]: ...
+
+    def list_beepers(self) -> list[BeeperView]: ...
+
+    def update_beeper(
+        self, device_id: str, body: BeeperUpdate, entry: AuditEntry
+    ) -> BeeperView: ...
+
+    def request_beeper_test(
+        self, device_id: str, pattern: BeeperPattern, entry: AuditEntry
+    ) -> UUID: ...
+
+    def beeper_test_status(self, device_id: str, test_id: UUID) -> str | None: ...
 
     def list_sessions(
         self, *, limit: int, offset: int, filters: dict[str, Any]
@@ -137,6 +152,10 @@ class ApiRepository(Protocol):
     def spool_health(self) -> str: ...
 
 
+class BeeperConflict(RuntimeError):
+    """The displayed revision changed, or a previous test is still active."""
+
+
 class RepositoryUnavailable(RuntimeError):
     """Raised when the control-plane database cannot satisfy a request."""
 
@@ -175,6 +194,20 @@ class EmptyRepository:
 
     def list_devices(self) -> Sequence[DeviceView]:
         return ()
+
+    def list_beepers(self) -> list[BeeperView]:
+        return []
+
+    def update_beeper(self, device_id: str, body: BeeperUpdate, entry: AuditEntry) -> BeeperView:
+        raise LookupError(device_id)
+
+    def request_beeper_test(
+        self, device_id: str, pattern: BeeperPattern, entry: AuditEntry
+    ) -> UUID:
+        raise LookupError(device_id)
+
+    def beeper_test_status(self, device_id: str, test_id: UUID) -> str | None:
+        return None
 
     @staticmethod
     def _empty(*_args: Any, **_kwargs: Any) -> tuple[list[Any], int]:

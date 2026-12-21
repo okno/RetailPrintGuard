@@ -108,7 +108,10 @@ class PosSpoolBeeperWatcher:
 
     def scan_once(self) -> None:
         active: set[Path] = set()
+        supports = getattr(self._beeper, "supports", None)
         for device_id in self._device_ids:
+            if supports is not None and not supports(device_id):
+                continue
             try:
                 active.update(self._scan_device(device_id))
             except OSError as exc:

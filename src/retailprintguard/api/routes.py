@@ -5,6 +5,7 @@ import csv
 import hashlib
 import re
 import tempfile
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -36,12 +37,15 @@ from retailprintguard.api.exports import (
     ExportView,
 )
 from retailprintguard.api.reachability import DeviceReachabilityMonitor
-from retailprintguard.api.repository import ApiRepository, RawArtifact
+from retailprintguard.api.repository import ApiRepository, BeeperConflict, RawArtifact
 from retailprintguard.api.review_secret import ReviewSecretVerifier
 from retailprintguard.api.schemas import (
     AlertUpdate,
     AlertView,
     AuditEntry,
+    BeeperPattern,
+    BeeperUpdate,
+    BeeperView,
     DashboardTrafficTrend,
     DashboardView,
     DeviceView,
@@ -568,6 +572,56 @@ def create_router(context: ApiContext) -> APIRouter:
             "from": normalized_from, "to": normalized_to, "device_id": device_id,
             "kind": kind, "reconciliation": reconciliation,
         })
+
+    def beeper_audit(
+        request: Request, actor: UserPrincipal, action: str, device_id: str
+    ) -> AuditEntry:
+        return AuditEntry(
+            actor_id=actor.id, action=action, entity_type="device", entity_id=device_id,
+            correlation_id=request.state.correlation_id, occurred_at=datetime.now(UTC),
+        )
+
+    @router.get("/devices/beepers", tags=["devices"])
+    def beepers(_: Admin) -> list[BeeperView]:
+        return context.repository.list_beepers()
+
+    @router.put("/devices/{device_id}/beeper", tags=["devices"])
+    def update_beeper(
+        device_id: str, body: BeeperUpdate, request: Request, user: Admin
+    ) -> BeeperView:
+        entry = beeper_audit(request, user, "BEEPER_UPDATE", device_id)
+        try:
+            return context.repository.update_beeper(device_id, body, entry)
+        except LookupError:
+            raise HTTPException(404, "Stampante comande non disponibile") from None
+        except BeeperConflict:
+            raise HTTPException(409, "Configurazione aggiornata da un altro utente") from None
+
+    @router.post("/devices/{device_id}/beeper/test", tags=["devices"])
+    def test_beeper(
+        device_id: str, body: BeeperPattern, request: Request, user: Admin
+    ) -> dict[str, str]:
+        repo = context.repository
+        entry = beeper_audit(request, user, "BEEPER_TEST_REQUESTED", device_id)
+        try:
+            test_id = repo.request_beeper_test(device_id, body, entry)
+        except LookupError:
+            raise HTTPException(404, "Stampante comande non disponibile") from None
+        except BeeperConflict:
+            raise HTTPException(
+                429, "Attendi 5 secondi tra le prove sulla stessa stampante"
+            ) from None
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            result = repo.beeper_test_status(device_id, test_id)
+            if result == "sent":
+                return {"status": "sent"}
+            if result == "failed":
+                raise HTTPException(502, "Invio del comando alla stampante fallito")
+            if result not in {"queued", "sending"}:
+                break
+            time.sleep(0.15)
+        raise HTTPException(503, "Invio non confermato. Controlla lo stato del parser.")
 
     @router.get("/devices", response_model=list[DeviceView], tags=["devices"])
     def devices(

@@ -55,6 +55,23 @@ class Page(BaseModel, Generic[T]):
     offset: int
 
 
+class BeeperPattern(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    count: int = Field(ge=1, le=63)
+    on_ms: int = Field(ge=0, le=25_500, multiple_of=100)
+    off_ms: int = Field(ge=0, le=25_500, multiple_of=100)
+
+
+class BeeperUpdate(BeeperPattern):
+    enabled: bool
+    revision: int = Field(ge=0, le=2_147_483_646)
+
+
+class BeeperView(BeeperUpdate):
+    device_id: str
+
+
 class DeviceView(BaseModel):
     id: str
     name: str

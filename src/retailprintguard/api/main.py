@@ -102,7 +102,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(settings.api.allowed_origins),
             allow_credentials=False,
-            allow_methods=["GET", "POST", "PATCH"],
+            allow_methods=["GET", "POST", "PATCH", "PUT"],
             allow_headers=["Authorization", "Content-Type", "X-Correlation-ID"],
         )
     app.include_router(create_router(context))

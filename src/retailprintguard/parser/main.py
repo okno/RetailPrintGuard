@@ -15,6 +15,7 @@ from threading import Event
 from sqlalchemy.exc import SQLAlchemyError
 
 from retailprintguard import __version__
+from retailprintguard.common.beeper import has_order_beeper
 from retailprintguard.common.config import DEVICE_ID_RE, DeviceType, load_settings
 from retailprintguard.common.logging import StructuredLoggingRuntime, configure_structured_logging
 from retailprintguard.common.pipeline_lock import run_pipeline_once, safe_worker_error
@@ -24,6 +25,7 @@ from retailprintguard.parser.beeper import (
     PosBeeperDispatcher,
     PosBeeperTarget,
 )
+from retailprintguard.parser.beeper_control import BeeperControl
 from retailprintguard.parser.repository import ParserRepositoryError, SqlAlchemyParserRepository
 from retailprintguard.parser.spool_beeper import PosSpoolBeeperWatcher
 from retailprintguard.parser.worker import ParserRunReport, ParserWorker
@@ -99,6 +101,7 @@ def cli(argv: Sequence[str] | None = None) -> int:
     runtime: StructuredLoggingRuntime | None = None
     beeper: PosBeeperDispatcher | None = None
     spool_beeper: PosSpoolBeeperWatcher | None = None
+    control: BeeperControl | None = None
     engine = None
     if args.json_logs:
         runtime = configure_structured_logging("parser")
@@ -115,26 +118,43 @@ def cli(argv: Sequence[str] | None = None) -> int:
         }:
             raise ValueError("--device-id is not present in the site configuration")
         beeper_configuration = PosBeeperConfiguration.from_environment()
-        if beeper_configuration.enabled and not args.reparse_all:
+        engine = create_db_engine(settings.database_url().get_secret_value())
+        factory = session_factory(engine)
+        devices = () if args.reparse_all else settings.devices
+        managed = tuple(device.id for device in devices if has_order_beeper(device))
+        if not args.reparse_all and (beeper_configuration.enabled or managed):
             pos_targets = tuple(
                 PosBeeperTarget(
                     device_id=device.id,
                     host=str(device.target_ip),
                     port=device.target_port,
                 )
-                for device in settings.devices
+                for device in devices
                 if device.enabled and device.type is DeviceType.POS
             )
-            beeper_configuration.validate_selection(
-                tuple(target.device_id for target in pos_targets)
-            )
+            if beeper_configuration.enabled:
+                beeper_configuration.validate_selection(
+                    tuple(target.device_id for target in pos_targets)
+                )
             selected_targets = tuple(
-                target for target in pos_targets if beeper_configuration.selects(target.device_id)
+                target
+                for target in pos_targets
+                if target.device_id in managed
+                or (
+                    beeper_configuration.enabled
+                    and beeper_configuration.selects(target.device_id)
+                )
             )
             beeper = PosBeeperDispatcher(
                 beeper_configuration,
                 selected_targets,
+                managed=bool(managed),
             )
+            if managed:
+                control = BeeperControl(factory, beeper, managed)
+                control.refresh()
+                if not args.once:
+                    control.start()
             spool_beeper = PosSpoolBeeperWatcher(
                 settings.spool_root,
                 tuple(target.device_id for target in selected_targets),
@@ -142,9 +162,8 @@ def cli(argv: Sequence[str] | None = None) -> int:
                 poll_seconds=beeper_configuration.spool_poll_seconds,
             )
             spool_beeper.start()
-        engine = create_db_engine(settings.database_url().get_secret_value())
         worker = ParserWorker(
-            SqlAlchemyParserRepository(session_factory(engine)),
+            SqlAlchemyParserRepository(factory),
             timezone_name=settings.timezone,
             beeper=beeper,
         )
@@ -205,6 +224,8 @@ def cli(argv: Sequence[str] | None = None) -> int:
     finally:
         if spool_beeper is not None:
             spool_beeper.close()
+        if control is not None:
+            control.close()
         if beeper is not None:
             beeper.close()
         if engine is not None:

@@ -11,6 +11,33 @@ Gli indirizzi dell'esempio appartengono a RFC 5737. Devono essere sostituiti
 solo sul server di destinazione con valori approvati; non inserire IP, password
 o dump reali nel repository.
 
+## Beeper delle stampanti Comande
+
+Con un account **ADMIN**, aprire **Dispositivi → Configura beeper** sulla
+stampante interessata. Si può attivare il segnale automatico, scegliere da
+1 a 63 suoni e impostare durata e pausa da 0 a 25.500 ms a passi di 100 ms.
+La stima visualizzata comprende le pause fra i suoni. Le sequenze oltre
+10 secondi richiedono una conferma nell'interfaccia.
+
+**Prova beeper** invia una volta i valori correnti, anche con il segnale
+automatico spento. Il parser invia solo il comando acustico POS80 alla
+destinazione fisica configurata. Il messaggio di successo conferma l'invio
+TCP. L'ascolto sul posto permette di verificare la risposta dell'hardware.
+Tra due prove sulla stessa stampante devono trascorrere almeno 5 secondi.
+Le richieste in attesa scadono dopo 3 secondi.
+
+**Salva** modifica solo il profilo selezionato. Il parser controlla i profili
+ogni mezzo secondo. La stessa impostazione vale per il frontend Docker e per
+l'installazione all-in-one. Sono ammesse le stampanti POS abilitate con parser
+`escpos` e la parola `Comande` nel nome o nel ruolo, ad esempio `comande_bar`.
+
+All'aggiornamento, applicare la migrazione Alembic `6d2a19c84b0e` e avviare
+parser e API aggiornati. Il parser pubblica in `beeper_profiles` i valori di
+`parser.env` e la selezione `RPG_POS_BEEPER_PRINTER`. Al primo salvataggio web
+per una stampante il suo profilo prende la precedenza, anche al riavvio.
+Timeout di rete, coda e intervallo di scansione restano parametri del parser.
+Le modifiche e le richieste di prova sono registrate nel log di audit.
+
 ## Esempio minimo a quattro dispositivi
 
 ```yaml

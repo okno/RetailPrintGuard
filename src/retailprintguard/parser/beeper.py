@@ -34,6 +34,7 @@ _RECENT_EVENT_LIMIT = 10_000
 @dataclass(frozen=True, slots=True)
 class _BeeperTrigger:
     enqueued_at: float
+    generation: int
 
 
 def is_complete_pos_command(payload: bytes, *, encoding: str = "cp858") -> bool:
@@ -279,15 +280,17 @@ class PosBeeperDispatcher:
         targets: Sequence[PosBeeperTarget],
         *,
         sender: Callable[[PosBeeperTarget, bytes, float], None] = send_pos80_beep,
+        managed: bool = False,
     ) -> None:
         self.configuration = configuration
+        self._managed = managed
         self._sender = sender
         self._stop = threading.Event()
         self._targets: dict[str, PosBeeperTarget] = {}
         self._queues: dict[str, queue.Queue[_BeeperTrigger]] = {}
         self._threads: list[threading.Thread] = []
         self._recent_events: OrderedDict[tuple[str, str], None] = OrderedDict()
-        self._recent_events_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         if len(targets) > 256:
             raise ValueError("POS beeper supports at most 256 targets")
         for target in targets:
@@ -299,7 +302,14 @@ class PosBeeperDispatcher:
             )
         if configuration.enabled and not self._targets:
             raise ValueError("POS beeper is enabled but no enabled POS targets exist")
-        if configuration.enabled:
+        self._defaults = {
+            device_id: configuration
+            for device_id in self._targets
+            if configuration.enabled and configuration.selects(device_id)
+        }
+        self._profiles = self._defaults
+        self._generation = dict.fromkeys(self._targets, 0)
+        if configuration.enabled or managed:
             for device_id, target in self._targets.items():
                 thread = threading.Thread(
                     target=self._run_device,
@@ -310,11 +320,48 @@ class PosBeeperDispatcher:
                 thread.start()
                 self._threads.append(thread)
 
+    def set_profiles(self, profiles: Mapping[str, PosBeeperConfiguration]) -> None:
+        """Replace device overrides atomically, retaining site defaults and deduplication."""
+
+        if not self._managed:
+            raise RuntimeError("live profiles require a managed dispatcher")
+        active = self._defaults.copy()
+        for device_id, profile in profiles.items():
+            if device_id not in self._targets:
+                continue
+            if profile.enabled:
+                active[device_id] = profile
+            else:
+                active.pop(device_id, None)
+        with self._state_lock:
+            # Pending orders must stay silent even after a rapid disable/re-enable.
+            for device_id in self._profiles.keys() - active.keys():
+                self._generation[device_id] += 1
+            self._profiles = active
+
+    def send_test(self, device_id: str, pattern: PosBeeperConfiguration) -> bool:
+        """Send a single explicit preview to a configured target without queuing an order."""
+
+        target = self._targets.get(device_id)
+        if target is None or self._stop.is_set():
+            return False
+        try:
+            self._sender(target, pattern.command, self.configuration.connect_timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - isolated notification boundary
+            LOGGER.warning(
+                "POS beeper test failed",
+                extra={
+                    "event": "pos_beeper_test_failed",
+                    "device_id": device_id,
+                    "error": type(exc).__name__,
+                },
+            )
+            return False
+        return True
+
     def enqueue(self, device_id: str, *, event_id: str | None = None) -> bool:
         """Queue one pattern without waiting; return false when it cannot be queued."""
 
-        if not self.configuration.enabled or self._stop.is_set():
-            return False
         target_queue = self._queues.get(device_id)
         if target_queue is None:
             LOGGER.warning(
@@ -328,7 +375,9 @@ class PosBeeperDispatcher:
             if not normalized_event or len(normalized_event) > 256:
                 raise ValueError("beeper event id must contain between 1 and 256 characters")
             event_key = (device_id, normalized_event)
-        with self._recent_events_lock:
+        with self._state_lock:
+            if device_id not in self._profiles or self._stop.is_set():
+                return False
             if event_key is not None and event_key in self._recent_events:
                 LOGGER.info(
                     "duplicate POS beeper event suppressed",
@@ -339,7 +388,9 @@ class PosBeeperDispatcher:
                 )
                 return False
             try:
-                target_queue.put_nowait(_BeeperTrigger(time.monotonic()))
+                target_queue.put_nowait(
+                    _BeeperTrigger(time.monotonic(), self._generation[device_id])
+                )
             except queue.Full:
                 LOGGER.warning(
                     "POS beeper queue is full; parser output remains valid",
@@ -357,7 +408,8 @@ class PosBeeperDispatcher:
         return True
 
     def supports(self, device_id: str) -> bool:
-        return device_id in self._targets
+        with self._state_lock:
+            return device_id in self._profiles and not self._stop.is_set()
 
     def drain(self, timeout: float) -> bool:
         """Wait bounded time for queued commands to reach their socket send boundary."""
@@ -388,9 +440,14 @@ class PosBeeperDispatcher:
             except queue.Empty:
                 continue
             try:
+                with self._state_lock:
+                    profile = self._profiles.get(target.device_id)
+                    if profile is None or trigger.generation != self._generation[target.device_id]:
+                        continue
+                command = profile.command
                 self._sender(
                     target,
-                    self.configuration.command,
+                    command,
                     self.configuration.connect_timeout_seconds,
                 )
                 LOGGER.info(
@@ -399,7 +456,7 @@ class PosBeeperDispatcher:
                         "event": "pos_beeper_sent",
                         "device_id": target.device_id,
                         "metrics": {
-                            "bytes": len(self.configuration.command),
+                            "bytes": len(command),
                             "queue_delay_ms": round(
                                 max(0.0, time.monotonic() - trigger.enqueued_at) * 1000,
                                 3,

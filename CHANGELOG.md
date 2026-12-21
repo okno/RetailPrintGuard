@@ -5,6 +5,13 @@ la struttura di Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.5.15] — 2026-12-22
+
+- In **Dispositivi**, gli amministratori possono impostare il beeper di ogni
+  stampante Comande e provare una sequenza senza generare una comanda.
+  La versione all-in-one e il frontend Docker usano gli stessi profili.
+  La migrazione `6d2a19c84b0e` aggiunge la tabella `beeper_profiles`.
+
 ## [0.5.11] — 2026-11-24
 
 ### Added
