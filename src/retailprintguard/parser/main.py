@@ -128,6 +128,9 @@ def cli(argv: Sequence[str] | None = None) -> int:
                     device_id=device.id,
                     host=str(device.target_ip),
                     port=device.target_port,
+                    after_close=(
+                        device.id in managed and (device.department or "").upper() == "CUCINA"
+                    ),
                 )
                 for device in devices
                 if device.enabled and device.type is DeviceType.POS

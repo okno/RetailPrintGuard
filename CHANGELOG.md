@@ -5,6 +5,15 @@ la struttura di Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.5.16] — 2026-12-22
+
+- La dashboard confronta gli importi degli scontrini e delle fatture con le
+  chiusure di turno del periodo. Indica gli addebiti in camera RCH compresi
+  nelle chiusure e distingue importi nulli, dati assenti e report esclusi.
+- Per le stampanti Comande del reparto CUCINA il parser attende la chiusura
+  della sessione di stampa prima del segnale. Gli altri reparti conservano
+  l’avviso anticipato. La scansione prosegue anche oltre le prime 512 cartelle.
+
 ## [0.5.15] — 2026-12-22
 
 - In **Dispositivi**, gli amministratori possono impostare il beeper di ogni

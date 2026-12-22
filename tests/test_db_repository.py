@@ -40,6 +40,7 @@ from retailprintguard.db.models import (
     Order,
     OrderEvent,
     ParserVersion,
+    Payment,
     PrintJob,
     ProxySession,
     RawPayload,
@@ -1761,6 +1762,93 @@ def test_dashboard_counts_net_department_sales_and_employee_discount_once() -> N
     assert outside.sold_product_quantity_kitchen_takeaway == Decimal("-5.0000")
     assert outside.sold_product_quantity_pizzeria_dine_in == Decimal("9.0000")
     assert outside.employee_discount_total == Decimal("0")
+    engine.dispose()
+
+
+def test_dashboard_separates_fiscal_sales_and_shift_reports_by_acquisition() -> None:
+    engine, factory = _factory()
+    ids = _seed_api(factory)
+    with factory.begin() as session:
+        def add(kind, total, minute=1, *, subtype=None, complete=True, **metadata):
+            doc, version = _add_correlated_document(
+                session, ids, document_type=kind, total=total, complete=complete,
+                minute=minute, raw_metadata=metadata,
+            )
+            if subtype:
+                session.get(DocumentVersion, version).subtype = subtype
+            return doc, version
+
+        add("COMMERCIAL_DOCUMENT", "2.80")
+        add("COMMERCIAL_DOCUMENT", "2.80")
+        add("INVOICE", "10.40")
+        add("COMMERCIAL_DOCUMENT", "100.00", complete=False)
+        add("COMMERCIAL_DOCUMENT", None)
+        add("MANAGEMENT_DOCUMENT", "77.00", settlement_kind="ROOM_CHARGE")
+        add("REPRINT", "16.00")
+        add("INVOICE", "23.00", settlement_kind="ROOM_CHARGE")
+        add("KITCHEN_ORDER", "150.00")
+        _, report = add(
+            "SHIFT_END_REPORT", "21.00", 2, subtype="RCH_REPORT_FINE_TURNO_LITERAL",
+            shift_end_payment_total_evidence="RCH_PRINTED_PAYMENT_SECTION_SUM",
+        )
+        for method, amount in (("BANCOMAT", "16.00"), ("ADDEBITO IN CAMERA", "5.00")):
+            session.add(Payment(
+                document_version_id=report, method=method, amount=Decimal(amount),
+                currency="EUR", status="RECORDED", evidence_level="INFERRED",
+            ))
+        add("SHIFT_END_REPORT", "5.00", 2, subtype="RCH_REPORT_FINE_TURNO_LITERAL")
+        add("SHIFT_END_REPORT", "6.00", 2, report_kind="X", z_report_number="3")
+        add("SHIFT_END_REPORT", "7.00", 2, report_kind="XZ", z_report_number="3")
+        add("SHIFT_END_REPORT", None, 2)
+        add("SHIFT_END_REPORT", "9.50", 2, complete=False)
+        add("SHIFT_END_REPORT", "7.00", 3, report_kind="Z", z_report_number="3")
+        add("SHIFT_END_REPORT", "0.00", 3, report_kind="Z", z_report_number="4")
+
+    repo = SqlAlchemyApiRepository(factory)
+    all_time = repo.dashboard()
+    assert all_time.observed_receipts_total == Decimal("16.00")
+    assert all_time.observed_receipts_count == 3
+    assert all_time.shift_reports_total == Decimal("28.00")
+    assert all_time.shift_reports_count == 3
+    assert all_time.shift_reports_excluded == 5
+    assert all_time.shift_room_charges_total == Decimal("5.00")
+    first = NOW + timedelta(minutes=1, seconds=1)
+    sales = repo.dashboard(filters={"from": first, "to": first + timedelta(minutes=1)})
+    assert sales.observed_receipts_total == Decimal("16.00")
+    assert sales.shift_reports_count == 0
+    assert sales.shift_room_charges_total is None
+    late = repo.dashboard(filters={"from": first + timedelta(minutes=2)})
+    assert late.observed_receipts_count == 0
+    assert late.shift_reports_total == Decimal("0.00")
+    assert late.shift_reports_count == late.shift_reports_excluded == 1
+    assert late.shift_room_charges_total is None
+    engine.dispose()
+
+
+def test_dashboard_receipts_respect_total_authority_split_and_unlinked_sales() -> None:
+    engine, factory = _factory()
+    ids = _seed_api(factory)
+    with factory.begin() as session:
+        for index, value in enumerate(("15.00", "15.00", "4.00", "2.40")):
+            doc, _ = _add_correlated_document(
+                session, ids, document_type="COMMERCIAL_DOCUMENT", total=value,
+                minute=index, complete=True,
+            )
+            session.flush()
+            member = session.get(DocumentCorrelationMember, (ids["correlation"], doc))
+            assert member is not None
+            if index in (1, 2):
+                member.criteria = ["ECONOMIC_TOTAL_AUTHORITY"]
+            if index == 3:
+                session.delete(member)
+
+    repo = SqlAlchemyApiRepository(factory)
+    all_time = repo.dashboard()
+    assert all_time.observed_receipts_total == Decimal("21.40")
+    assert all_time.observed_receipts_count == 3
+    copy_only = repo.dashboard(filters={"to": NOW + timedelta(minutes=1)})
+    assert copy_only.observed_receipts_count == 0
+    assert copy_only.observed_receipts_total == Decimal("0")
     engine.dispose()
 
 

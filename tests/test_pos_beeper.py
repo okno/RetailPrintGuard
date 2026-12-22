@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 
@@ -355,3 +356,97 @@ def test_preview_only_contacts_known_target_and_preserves_disabled_profile() -> 
     finally:
         dispatcher.close()
     assert not dispatcher.send_test("pos_2", pattern)
+
+
+def test_kitchen_waits_for_ready_after_rename_and_pizzeria_stays_early(tmp_path: Path) -> None:
+    sent: list[str] = []
+    kitchen = PosBeeperTarget("pos_k", "192.0.2.11", 9100, after_close=True)
+    pizza = PosBeeperTarget("pos_p", "192.0.2.12", 9100)
+    dispatcher = PosBeeperDispatcher(
+        PosBeeperConfiguration(enabled=True),
+        (kitchen, pizza),
+        sender=lambda target, _command, _timeout: sent.append(target.device_id),
+        managed=True,
+    )
+    watcher = PosSpoolBeeperWatcher(tmp_path, ("pos_k", "pos_p"), dispatcher)
+    order = b"\x1b@COMANDA N. C-1\n1x Pizza\n\x1b\x6d"
+    name = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ_") + "same-order"
+    try:
+        job = _partial_job(tmp_path, "pos_k", name, order)
+        _partial_job(tmp_path, "pos_p", name, order)
+        watcher.scan_once()
+        assert dispatcher.drain(1)
+        assert sent == ["pos_p"]
+        closed = job.rename(job.with_name(name))
+        watcher.scan_once()
+        assert dispatcher.drain(1)
+        assert sent == ["pos_p"]
+        (closed / ".ready").write_bytes(b"{}")
+        watcher.scan_once()
+        watcher.scan_once()
+        assert not dispatcher.enqueue("pos_k", event_id=name)
+        assert dispatcher.drain(1)
+        assert sent == ["pos_p", "pos_k"]
+    finally:
+        watcher.close()
+        dispatcher.close()
+
+
+def test_kitchen_detects_short_published_jobs_but_never_replays_archive(tmp_path: Path) -> None:
+    sent: list[str] = []
+    order = b"\x1b@COMANDA N. C-2\n1x Pizza\n\x1dV\x00"
+
+    def publish(name: str, payload: bytes = order) -> None:
+        job = _partial_job(tmp_path, "pos_k", name, payload)
+        (job.rename(job.with_name(name)) / ".ready").write_bytes(b"{}")
+
+    old = "20000101T010000000000Z_previous"
+    publish(old)
+    dispatcher = PosBeeperDispatcher(
+        PosBeeperConfiguration(enabled=True),
+        (PosBeeperTarget("pos_k", "192.0.2.11", 9100, after_close=True),),
+        sender=lambda target, _command, _timeout: sent.append(target.device_id),
+        managed=True,
+    )
+    watcher = PosSpoolBeeperWatcher(tmp_path, ("pos_k",), dispatcher)
+    try:
+        watcher.scan_once()
+        assert not dispatcher.enqueue("pos_k", event_id=old)
+        dispatcher.set_profiles({"pos_k": PosBeeperConfiguration(enabled=False)})
+        disabled = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ_disabled")
+        publish(disabled)
+        dispatcher.set_profiles({})
+        watcher.scan_once()
+        assert not dispatcher.enqueue("pos_k", event_id=disabled)
+        prefix = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ_")
+        publish(prefix + "modification", b"\x1b@COMANDA N. C-3\n-1x Pizza\n\x1dV\x00")
+        publish(prefix + "incomplete", order[:-3])
+        watcher.scan_once()
+        assert dispatcher.drain(1)
+        assert sent == []
+        publish(prefix + "new")
+        watcher.scan_once()
+        assert dispatcher.drain(1)
+        assert sent == ["pos_k"]
+    finally:
+        watcher.close()
+        dispatcher.close()
+
+
+def test_spool_scans_continue_after_bounded_pages(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("retailprintguard.parser.spool_beeper._MAX_SCAN_ENTRIES", 2)
+    beeper = _RecordingBeeper()
+    watcher = PosSpoolBeeperWatcher(tmp_path, ("pos_p",), beeper)
+    try:
+        for i in range(5):
+            _partial_job(
+                tmp_path, "pos_p", f"job-{i}", b"\x1b@COMANDA N. C-1\n1x Pizza\n\x1dV\x00"
+            )
+        watcher.scan_once()
+        assert len(beeper.calls) == 2
+        watcher.scan_once()
+        watcher.scan_once()
+        watcher.scan_once()
+        assert sorted(beeper.calls) == [("pos_p", f"job-{i}") for i in range(5)]
+    finally:
+        watcher.close()

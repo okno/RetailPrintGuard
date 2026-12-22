@@ -8,7 +8,10 @@ Il frontend esterno e la versione all-in-one usano gli stessi profili. Per
 configurare e provare i segnali da **Dispositivi** serve un account ADMIN e il
 core dalla versione 0.5.15 con la migrazione applicata e il parser attivo.
 Il container web comunica con l'API del core. Il parser in sede invia il
-segnale alla stampante configurata.
+segnale alla stampante configurata. Dalla versione 0.5.16 il parser aspetta
+la chiusura della sessione per le Comande del reparto CUCINA. La prova manuale
+resta immediata. La dashboard richiede il core 0.5.16 per confrontare gli
+importi degli scontrini e delle fatture con le chiusure RCH ed Epson.
 
 ## Configurazione
 

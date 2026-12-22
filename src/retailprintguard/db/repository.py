@@ -23,7 +23,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import JSON, Select, and_, case, func, or_, select, text, update
+from sqlalchemy import JSON, Select, and_, case, func, or_, select, text, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
@@ -623,15 +623,9 @@ def _stored_line_diff(
     return result
 
 
-def _latest_transaction_occurrences() -> Any:
-    """Return one sale occurrence for each current transaction projection.
-
-    The occurrence is derived from the immutable document evidence belonging to
-    the latest non-superseded correlation.  It intentionally does not use the
-    time at which a fraud worker happened to open or re-evaluate an alert.
-    """
-
-    ranked = (
+def _ranked_correlations() -> Any:
+    """Rank current correlation revisions without loading their document timeline."""
+    return (
         select(
             DocumentCorrelation.id.label("correlation_id"),
             DocumentCorrelation.transaction_id.label("transaction_id"),
@@ -648,6 +642,17 @@ def _latest_transaction_occurrences() -> Any:
         .where(DocumentCorrelation.status != "SUPERSEDED")
         .subquery()
     )
+
+
+def _latest_transaction_occurrences() -> Any:
+    """Return one sale occurrence for each current transaction projection.
+
+    The occurrence is derived from the immutable document evidence belonging to
+    the latest non-superseded correlation.  It intentionally does not use the
+    time at which a fraud worker happened to open or re-evaluate an alert.
+    """
+
+    ranked = _ranked_correlations()
     return (
         select(
             ranked.c.correlation_id,
@@ -720,6 +725,136 @@ def _bounded_observed_covers(value: Any) -> int | None:
     else:
         return None
     return count if 0 < count <= _MAX_OBSERVED_COVERS else None
+
+
+def _dashboard_receipt_totals(
+    session: Session, *, document_period: Sequence[Any],
+) -> dict[str, Decimal | int | None]:
+    """Compare final sales and shift reports without adding the two sources.
+
+    Resolve economic authorities and known fiscal identities before applying
+    the acquisition window. A copy imported tomorrow cannot count twice across
+    two separate daily views. Equal amounts alone never identify a duplicate.
+    """
+    ranked = _ranked_correlations()
+    members = (
+        select(
+            DocumentCorrelationMember.document_id,
+            DocumentCorrelationMember.correlation_id,
+            DocumentCorrelationMember.criteria,
+        )
+        .join(ranked, ranked.c.correlation_id == DocumentCorrelationMember.correlation_id)
+        .where(ranked.c.row_number == 1)
+        .subquery()
+    )
+    kind = _version_column(DocumentVersion.document_type, Document.document_type)
+    subtype = _version_column(DocumentVersion.subtype, Document.subtype)
+    code = _version_column(DocumentVersion.external_document_code, Document.external_document_code)
+    metadata = DocumentVersion.raw_metadata
+    rows = session.execute(
+        select(
+            Document.id, Document.device_id, DocumentVersion.id.label("version_id"),
+            kind.label("kind"), subtype.label("subtype"), code.label("code"),
+            DocumentVersion.gross_total, DocumentVersion.complete, DocumentVersion.payment_method,
+            metadata["settlement_kind"].as_string().label("settlement"),
+            metadata["report_kind"].as_string().label("report_kind"),
+            metadata["z_report_number"].as_string().label("z_number"),
+            metadata["fiscal_receipt_number"].as_string().label("receipt_number"),
+            metadata["shift_end_payment_total_evidence"].as_string().label("shift_evidence"),
+            members.c.correlation_id, members.c.criteria,
+            and_(true(), *document_period).label("in_period"),
+        )
+        .select_from(Document)
+        .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+        .outerjoin(members, members.c.document_id == Document.id)
+        .where(
+            DocumentVersion.id == _latest_version_id(),
+            kind.in_((DocumentType.COMMERCIAL_DOCUMENT.value, DocumentType.INVOICE.value,
+                      DocumentType.SHIFT_END_REPORT.value)),
+        )
+        .order_by(Document.captured_at, Document.id)
+    ).all()
+    authorities = {
+        row.id for row in rows
+        if row.kind == DocumentType.COMMERCIAL_DOCUMENT.value
+        and row.complete and row.gross_total is not None
+        and "ECONOMIC_TOTAL_AUTHORITY" in (row.criteria or [])
+    }
+    resolved = {row.correlation_id for row in rows if row.id in authorities}
+    seen: set[tuple[Any, ...]] = set()
+    seen_documents: set[UUID] = set()
+    receipts = reports = MONEY_ZERO
+    receipt_count = report_count = excluded = 0
+    rch_versions: list[UUID] = []
+    for row in rows:
+        if row.id in seen_documents:
+            continue
+        seen_documents.add(row.id)
+        is_report = row.kind == DocumentType.SHIFT_END_REPORT.value
+        is_rch = row.subtype == "RCH_REPORT_FINE_TURNO_LITERAL"
+        if not row.complete or row.gross_total is None:
+            if is_report and row.in_period:
+                excluded += 1
+            continue
+        identity: tuple[Any, ...] = (row.id,)
+        if is_report:
+            # Epson X is an interim cumulative reading. RCH needs the bounded
+            # payment section, never the older last-printed-amount fallback.
+            if (
+                row.report_kind == "X" or row.subtype == "EPSON_X_REPORT_OBSERVED"
+                or (is_rch and row.shift_evidence != "RCH_PRINTED_PAYMENT_SECTION_SUM")
+            ):
+                if row.in_period:
+                    excluded += 1
+                continue
+            if row.z_number or row.code:
+                identity = (row.device_id, row.kind, row.z_number or row.code)
+        else:
+            if row.settlement == "ROOM_CHARGE" or (row.payment_method or "").upper() in {
+                "ADDEBITO IN CAMERA", "NON RISCOSSO", "CORRISPETTIVO NON RISCOSSO",
+            }:
+                continue
+            if (
+                row.kind == DocumentType.COMMERCIAL_DOCUMENT.value
+                and row.correlation_id in resolved and row.id not in authorities
+            ):
+                continue
+            if row.z_number and row.receipt_number:
+                identity = (row.device_id, row.kind, row.z_number, row.receipt_number)
+            elif row.code and row.correlation_id is not None:
+                identity = (row.device_id, row.kind, row.correlation_id, row.code)
+        if identity in seen:
+            if is_report and row.in_period:
+                excluded += 1
+            continue
+        seen.add(identity)
+        if not row.in_period:
+            continue
+        if is_report:
+            reports += row.gross_total
+            report_count += 1
+            if is_rch:
+                rch_versions.append(row.version_id)
+        else:
+            receipts += row.gross_total
+            receipt_count += 1
+    room_charges = None
+    if rch_versions:
+        room_charges = session.scalar(
+            select(func.sum(Payment.amount)).where(
+                Payment.document_version_id.in_(rch_versions),
+                func.upper(func.trim(Payment.method)) == "ADDEBITO IN CAMERA",
+                Payment.currency == "EUR",
+            )
+        ) or MONEY_ZERO
+    return {
+        "observed_receipts_total": receipts,
+        "observed_receipts_count": receipt_count,
+        "shift_reports_total": reports,
+        "shift_reports_count": report_count,
+        "shift_reports_excluded": excluded,
+        "shift_room_charges_total": room_charges,
+    }
 
 
 def _dashboard_observed_covers(
@@ -2091,6 +2226,7 @@ class SqlAlchemyApiRepository:
                     DocumentType.KITCHEN_ORDER,
                 )
             )
+            receipt_totals = _dashboard_receipt_totals(session, document_period=document_period)
             department_quantities = _dashboard_sales_department_quantities(
                 session,
                 document_period=document_period,
@@ -2324,6 +2460,7 @@ class SqlAlchemyApiRepository:
             ]
             return DashboardView(
                 **asdict(observed_discounts),
+                **receipt_totals,
                 complete_documents=category_counts["complete"],
                 partial_documents=category_counts["partial"],
                 excluded_evidence=category_counts["excluded"],

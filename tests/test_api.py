@@ -77,6 +77,11 @@ class FakeRepository(EmptyRepository):
         self.last_dashboard_filters = filters or {}
         return DashboardView(
             documents=7,
+            observed_receipts_total=Decimal("98.50"),
+            observed_receipts_count=3,
+            shift_reports_total=Decimal("110.00"),
+            shift_reports_count=1,
+            shift_room_charges_total=Decimal("11.50"),
             observed_covers=7,
             covers_counted_episodes=3,
             covers_ambiguous_episodes=1,
@@ -343,6 +348,9 @@ def test_login_dashboard_and_bad_password() -> None:
     response = client.get("/api/v1/dashboard", headers=headers)
     assert response.status_code == 200
     assert response.json()["economic_difference"] == "50.00"
+    assert response.json()["observed_receipts_total"] == "98.50"
+    assert response.json()["shift_reports_total"] == "110.00"
+    assert response.json()["shift_room_charges_total"] == "11.50"
     assert response.json()["observed_covers"] == 7
     assert response.json()["covers_counted_episodes"] == 3
     assert response.json()["covers_ambiguous_episodes"] == 1

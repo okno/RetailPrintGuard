@@ -10,7 +10,29 @@ le direzioni e non importa parser, API o database. La cattura usa una coda
 limitata e uno spool locale; un guasto del control plane non deve trasformarsi
 in una dipendenza sincrona della stampa.
 
-> Stato: release `0.5.4`. I test software sintetici coprono relay,
+## Incassi e chiusure
+
+La dashboard usa la data di acquisizione del documento nel periodo selezionato.
+Il primo importo somma scontrini commerciali e fatture completi dopo gli sconti.
+Esclude preconti, gestionali, addebiti in camera identificati e ristampe. Per i
+riscontri tra flusso e memoria fiscale usa la fonte economica scelta dalla
+correlazione. RCH può indicare il totale senza specificare come è stato pagato.
+Il dato va confrontato con gli effettivi movimenti di cassa e banca.
+
+Il secondo importo somma le chiusure RCH con la sezione pagamenti leggibile e
+le chiusure Epson Z o XZ, una volta per progressivo Z e dispositivo. Esclude
+le letture intermedie X. Gli addebiti in camera indicati da RCH fanno parte di
+questo totale. Le due colonne coprono fonti diverse e non vanno sommate.
+Una chiusura può essere acquisita in un periodo successivo alle vendite.
+
+## Segnale delle comande
+
+Per le Comande CUCINA il parser attende la pubblicazione di `.ready` dopo la
+chiusura della sessione TCP. PIZZERIA mantiene l’avviso anticipato. Il comando
+manuale resta immediato. Il log registra l’invio TCP. L’ascolto sul posto è
+necessario per confermare che la stampante abbia emesso il suono.
+
+> Stato della release 0.5.16. I test software sintetici coprono relay,
 > spool, configurazione, import, correlazione, regole, modelli e API. Il collaudo
 > su hardware reale, il confronto PCAP direct-vs-proxy e l'installazione sul
 > target Debian 12 non sono ancora attestati da questo repository. Consultare

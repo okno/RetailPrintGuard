@@ -86,7 +86,16 @@ export interface ExportRequest {
   download_url?: string | null
 }
 
-export interface Dashboard {
+export interface DashboardReceipts {
+  observed_receipts_total?: string
+  observed_receipts_count?: number
+  shift_reports_total?: string
+  shift_reports_count?: number
+  shift_room_charges_total?: string | null
+  shift_reports_excluded?: number
+}
+
+export interface Dashboard extends DashboardReceipts {
   documents: number
   observed_covers?: number
   covers_counted_episodes?: number

@@ -11,6 +11,7 @@ import {
   LocalPizzaOutlined,
   PercentOutlined,
   PriceChangeOutlined,
+  ReceiptLongOutlined,
   RestaurantOutlined,
   ShieldOutlined,
   WarningAmberOutlined,
@@ -34,10 +35,61 @@ import { discountDrilldownPath, discountMoney } from '../discountPresentation'
 import { shortDateTime } from '../format'
 import { apiPeriodParams } from '../period'
 import { transactionDetailPath } from '../routes'
-import type { Dashboard, DashboardTrafficTrend, Device, Diagnostics, Page, Transaction } from '../types'
+import type { Dashboard, DashboardReceipts, DashboardTrafficTrend, Device, Diagnostics, Page, Transaction } from '../types'
 
 const euros = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' })
 const quantities = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 4 })
+
+export function ReceiptTotals({ data }: { data: DashboardReceipts }) {
+  const receipts = data.observed_receipts_count
+  const reports = data.shift_reports_count
+  const excluded = data.shift_reports_excluded ?? 0
+  const roomCharges = data.shift_room_charges_total
+  const totals = [
+    {
+      label: 'Incasso da scontrini e fatture',
+      icon: <EuroOutlined />,
+      amount: receipts === 0 ? '—' : discountMoney(data.observed_receipts_total),
+      detail: receipts === undefined ? null : receipts === 0
+        ? 'Nessun documento completo con importo disponibile'
+        : `${receipts} ${receipts === 1 ? 'documento completo' : 'documenti completi'} · dopo gli sconti, esclusi gli addebiti in camera`,
+    },
+    {
+      label: 'Totale di fine turno',
+      icon: <ReceiptLongOutlined />,
+      amount: reports === 0 ? '—' : discountMoney(data.shift_reports_total),
+      detail: [
+        reports === undefined ? null : reports === 0
+          ? 'Nessuna chiusura valida nel periodo'
+          : `${reports} ${reports === 1 ? 'chiusura' : 'chiusure'} (RCH ed Epson)`,
+        reports && roomCharges != null ? `di cui addebiti in camera RCH ${discountMoney(roomCharges)}` : null,
+        excluded > 0 ? `${excluded} report ${excluded === 1 ? 'escluso' : 'esclusi'}` : null,
+      ].filter(Boolean).join(' · '),
+    },
+  ]
+  return <Card component="section" aria-label="Incassi del periodo selezionato">
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}>
+      {totals.map(({ label, icon, amount, detail }, index) => (
+        <Box key={label} sx={{
+          p: 2, minWidth: 0,
+          borderLeft: { xs: 0, sm: index }, borderTop: { xs: index, sm: 0 }, borderColor: 'divider',
+        }}>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ color: 'primary.main' }}>
+            {icon}
+            <Typography component="h2" variant="body2" color="text.primary" fontWeight={650}>{label}</Typography>
+          </Stack>
+          <Typography component="p" variant="h4" sx={{ mt: 0.75, fontWeight: 760, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>
+            {amount}
+          </Typography>
+          {detail && <Typography variant="caption" color="text.secondary">{detail}</Typography>}
+        </Box>
+      ))}
+    </Box>
+    <Typography component="p" variant="caption" color="text.secondary" sx={{ px: 2, py: 1, bgcolor: 'action.hover' }}>
+      Confronta i totali senza sommarli. Le chiusure possono arrivare dopo il periodo selezionato. Gli importi derivano dai documenti, senza verifica bancaria.
+    </Typography>
+  </Card>
+}
 
 export function DepartmentQuantityCard({
   label,
@@ -139,13 +191,21 @@ export function DashboardPage() {
     ].filter(Boolean).join(' · ')
   return (
     <>
-      <PageHeader
-        title="Quadro antifrode"
-        subtitle="Rischi operativi del periodo: gli alert giustificati o falsi positivi restano nello storico ma non aumentano il rischio."
-        actions={<Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(150px, 1fr))' }, gap: 1 }}>
+      <Box sx={{
+        display: 'grid', alignItems: 'start', columnGap: 2,
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) auto' },
+      }}>
+        <PageHeader
+          title="Quadro antifrode"
+          subtitle="Gli alert giustificati o falsi positivi restano nello storico e sono esclusi dal rischio operativo del periodo."
+        />
+        <Box sx={{
+          display: 'grid', minWidth: 0, gap: 1, mb: 3,
+          gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(155px, 1fr))' },
+        }}>
           <PeriodPicker params={params} onChange={setParams} defaultPreset="week" />
-        </Box>}
-      />
+        </Box>
+      </Box>
       {documentCount === 0 && (period.has('from') || period.has('to')) && <Alert severity="info" sx={{ mb: 2 }} action={<Button onClick={() => {
         const next = new URLSearchParams(params)
         next.set('period', 'all')
@@ -162,6 +222,7 @@ export function DashboardPage() {
         {data.excluded_evidence !== undefined && <Typography variant="caption" color="text.secondary" sx={{ alignSelf: 'center' }}>{data.excluded_evidence} evidenze escluse dai PDF</Typography>}
       </Box>
       <Grid container spacing={2.2}>
+        <Grid size={12}><ReceiptTotals data={data} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Documenti completi" value={documentCount} helper={`${preBills} preconti completi nel periodo`} icon={<DescriptionOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'complete' })} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Primo documento acquisito" value={data.first_document_captured_at ? shortDateTime.format(new Date(data.first_document_captured_at)) : 'Nessun documento'} helper="Data e ora di acquisizione · ora italiana" icon={<AccessTimeOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'all' })} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Ultimo documento acquisito" value={data.last_document_captured_at ? shortDateTime.format(new Date(data.last_document_captured_at)) : 'Nessun documento'} helper="Data e ora di acquisizione · ora italiana" icon={<UpdateOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'all' })} /></Grid>

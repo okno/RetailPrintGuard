@@ -18,6 +18,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from retailprintguard.common.domain import DocumentType
 from retailprintguard.parser import escpos as escpos_parser
@@ -242,6 +243,7 @@ class PosBeeperTarget:
     device_id: str
     host: str
     port: int
+    after_close: bool = False
 
     def __post_init__(self) -> None:
         if not self.device_id:
@@ -309,6 +311,11 @@ class PosBeeperDispatcher:
         }
         self._profiles = self._defaults
         self._generation = dict.fromkeys(self._targets, 0)
+        self._closed_since = {
+            device_id: datetime.now(UTC)
+            for device_id, target in self._targets.items()
+            if target.after_close
+        }
         if configuration.enabled or managed:
             for device_id, target in self._targets.items():
                 thread = threading.Thread(
@@ -337,7 +344,15 @@ class PosBeeperDispatcher:
             # Pending orders must stay silent even after a rapid disable/re-enable.
             for device_id in self._profiles.keys() - active.keys():
                 self._generation[device_id] += 1
+            for device_id in active.keys() - self._profiles.keys():
+                if device_id in self._closed_since:
+                    self._closed_since[device_id] = datetime.now(UTC)
             self._profiles = active
+
+    def after_close_since(self, device_id: str) -> datetime | None:
+        """For post-close targets, return the beginning of the current enabled interval."""
+        with self._state_lock:
+            return self._closed_since.get(device_id)
 
     def send_test(self, device_id: str, pattern: PosBeeperConfiguration) -> bool:
         """Send a single explicit preview to a configured target without queuing an order."""
@@ -378,6 +393,15 @@ class PosBeeperDispatcher:
         with self._state_lock:
             if device_id not in self._profiles or self._stop.is_set():
                 return False
+            # Both the watcher and the DB fallback use the proxy's UTC job directory
+            # name. Never replay a closed order from before startup or re-enabling.
+            since = self._closed_since.get(device_id)
+            if since is not None and event_key is not None:
+                stamp = event_key[1].partition("_")[0]
+                if re.fullmatch(r"[0-9]{8}T[0-9]{12}Z", stamp) and stamp < since.strftime(
+                    "%Y%m%dT%H%M%S%fZ"
+                ):
+                    return False
             if event_key is not None and event_key in self._recent_events:
                 LOGGER.info(
                     "duplicate POS beeper event suppressed",

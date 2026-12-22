@@ -97,6 +97,12 @@ class DeviceView(BaseModel):
 
 class DashboardView(BaseModel):
     documents: int = 0
+    observed_receipts_total: Decimal = Decimal("0")
+    observed_receipts_count: int = 0
+    shift_reports_total: Decimal = Decimal("0")
+    shift_reports_count: int = 0
+    shift_reports_excluded: int = 0
+    shift_room_charges_total: Decimal | None = None
     observed_covers: int = 0
     covers_counted_episodes: int = 0
     covers_ambiguous_episodes: int = 0

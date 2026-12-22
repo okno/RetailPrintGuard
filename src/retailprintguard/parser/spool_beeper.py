@@ -1,4 +1,4 @@
-"""Read-only early beeper signal from bounded unpublished POS spool prefixes.
+"""Read-only beeper signals from bounded POS spool prefixes or published captures.
 
 This watcher is an operational convenience only. An unpublished ``*.partial``
 directory is never treated as validated evidence and is never persisted as a
@@ -12,7 +12,9 @@ import logging
 import os
 import stat
 import threading
-from collections.abc import Sequence
+import time
+from collections import OrderedDict
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -21,6 +23,12 @@ from retailprintguard.parser.beeper import is_complete_pos_command
 LOGGER = logging.getLogger("retailprintguard.parser.spool_beeper")
 _MAX_INPUT_BYTES = 16 * 1024 * 1024
 _MAX_DEVICE_ENTRIES = 512
+_MAX_SCAN_ENTRIES = 4096
+
+
+def _device_entries(root: Path) -> Generator[os.DirEntry[str], None, None]:
+    with os.scandir(root) as entries:
+        yield from entries
 
 
 class PosCommandBeeper(Protocol):
@@ -84,7 +92,10 @@ class PosSpoolBeeperWatcher:
         self._beeper = beeper
         self._poll_seconds = poll_seconds
         self._maximum_input_bytes = maximum_input_bytes
-        self._observed_sizes: dict[Path, int] = {}
+        self._scans: dict[str, Generator[os.DirEntry[str], None, None]] = {}
+        self._started: dict[str, float] = {}
+        self._published_since: dict[str, float] = {}
+        self._observed_sizes: OrderedDict[Path, int] = OrderedDict()
         self._notified: set[Path] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -104,16 +115,21 @@ class PosSpoolBeeperWatcher:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(self._poll_seconds + 1.0)
+        if self._thread is None or not self._thread.is_alive():
+            for scan in self._scans.values():
+                scan.close()
+            self._scans.clear()
         self._thread = None
 
     def scan_once(self) -> None:
-        active: set[Path] = set()
         supports = getattr(self._beeper, "supports", None)
         for device_id in self._device_ids:
             if supports is not None and not supports(device_id):
+                if device_id in self._scans:
+                    self._scans.pop(device_id).close()
                 continue
             try:
-                active.update(self._scan_device(device_id))
+                self._scan_device(device_id)
             except OSError as exc:
                 LOGGER.warning(
                     "early POS spool scan failed; database fallback remains active",
@@ -123,34 +139,56 @@ class PosSpoolBeeperWatcher:
                         "error": type(exc).__name__,
                     },
                 )
-        self._observed_sizes = {
-            path: size for path, size in self._observed_sizes.items() if path in active
-        }
-        self._notified.intersection_update(active)
 
-    def _scan_device(self, device_id: str) -> set[Path]:
+    def _scan_device(self, device_id: str) -> None:
         device_root = self._spool_root / device_id
         try:
             root_info = device_root.stat(follow_symlinks=False)
         except FileNotFoundError:
-            return set()
+            return
         if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
-            return set()
+            return
+        closed_since = getattr(self._beeper, "after_close_since", None)
+        since = closed_since(device_id) if closed_since else None
+        stamp = since.strftime("%Y%m%dT%H%M%S%fZ_") if since else None
+        # Page directory names separately from payloads. A large archive must not
+        # hide a live order indefinitely or monopolise the other device queues.
+        if device_id not in self._scans:
+            self._started[device_id] = time.time()
+            self._scans[device_id] = _device_entries(device_root)
+        entries = self._scans[device_id]
         candidates: list[Path] = []
-        with os.scandir(device_root) as entries:
-            for index, entry in enumerate(entries):
-                if index >= _MAX_DEVICE_ENTRIES:
-                    break
-                try:
-                    if (
-                        entry.name.endswith(".partial")
-                        and not entry.is_symlink()
-                        and entry.is_dir(follow_symlinks=False)
-                    ):
-                        candidates.append(Path(entry.path))
-                except OSError:
+        for _ in range(_MAX_SCAN_ENTRIES):
+            entry = next(entries, None)
+            if entry is None:
+                del self._scans[device_id]
+                # Overlap for filesystem timestamp granularity and marker rename.
+                self._published_since[device_id] = self._started.pop(device_id) - 1
+                break
+            partial = entry.name.endswith(".partial")
+            if stamp is None and not partial:
+                continue
+            if stamp is not None and (partial or entry.name < stamp):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                     continue
-        active = set(candidates)
+                path = Path(entry.path)
+                if since is not None:
+                    # Rename precedes marker publication. A missing marker is
+                    # retried next pass, without ever reading the open job.
+                    marker = (path / ".ready").stat(follow_symlinks=False)
+                    if not stat.S_ISREG(marker.st_mode):
+                        continue
+                    if marker.st_mtime < self._published_since.get(device_id, 0):
+                        continue
+                    if not entry.name[:8].isdigit() and marker.st_mtime < since.timestamp():
+                        continue
+                candidates.append(path)
+                if len(candidates) >= _MAX_DEVICE_ENTRIES:
+                    break
+            except OSError:
+                continue
         for job_path in candidates:
             if job_path in self._notified:
                 continue
@@ -161,7 +199,12 @@ class PosSpoolBeeperWatcher:
                 continue
             if self._observed_sizes.get(job_path) == size:
                 continue
+            # Keep recent job state across page boundaries, with a fixed memory cap.
             self._observed_sizes[job_path] = size
+            self._observed_sizes.move_to_end(job_path)
+            if len(self._observed_sizes) > _MAX_DEVICE_ENTRIES * len(self._device_ids):
+                evicted, _ = self._observed_sizes.popitem(last=False)
+                self._notified.discard(evicted)
             payload = _read_growing_regular_file(
                 raw_path,
                 maximum=self._maximum_input_bytes,
@@ -172,14 +215,16 @@ class PosSpoolBeeperWatcher:
             if self._beeper.enqueue(device_id, event_id=event_id):
                 self._notified.add(job_path)
                 LOGGER.info(
-                    "POS command beeper queued from unpublished spool prefix",
+                    "POS command beeper queued from spool",
                     extra={
-                        "event": "pos_beeper_spool_early_queued",
+                        "event": (
+                            "pos_beeper_spool_closed_queued"
+                            if since is not None else "pos_beeper_spool_early_queued"
+                        ),
                         "device_id": device_id,
                         "metrics": {"observed_bytes": len(payload)},
                     },
                 )
-        return active
 
     def _run(self) -> None:
         while not self._stop.is_set():
