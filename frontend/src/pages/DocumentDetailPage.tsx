@@ -1,9 +1,11 @@
-import { ArrowBack, CodeOutlined, DownloadOutlined } from '@mui/icons-material'
+import { ArrowBack, CodeOutlined, DownloadOutlined, SearchOutlined } from '@mui/icons-material'
 import { Alert, Box, Button, Card, CardContent, Chip, Grid, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { romeCalendarRange, romeInputFromUtc } from '../period'
+import { relatedSearchPath, settlementLabels } from '../searchFilters'
 import { api, downloadApi, rawDocument, scopedQueryKey, session } from '../api/client'
 import { ErrorState, LoadingState } from '../components/State'
 import { PageHeader } from '../components/PageHeader'
@@ -49,6 +51,55 @@ function ProvenanceValue({ label, value, provenance }: { label: string, value: R
     <Typography variant="caption" color="text.secondary">{label}</Typography>
     <Typography sx={{ wordBreak: 'break-word' }}>{value}</Typography>
     {provenance && <Typography variant="caption" color="text.secondary">Provenienza: {provenance}</Typography>}
+  </Box>
+}
+
+type SettlementDocument = Pick<DocumentRecord,
+  'settlement' | 'table_code' | 'associated_table_code' | 'room_number' | 'association_source'
+  | 'application_timestamp' | 'document_timestamp' | 'rch_footer_timestamp' | 'captured_at'
+  | 'cash_amount' | 'card_amount'
+>
+
+export function SettlementDetails({ doc }: { doc: SettlementDocument }) {
+  const table = doc.associated_table_code || doc.table_code
+  const room = doc.room_number
+  if (!doc.settlement && !table && !room) return null
+  const issued = doc.application_timestamp || doc.document_timestamp || doc.rch_footer_timestamp
+  const day = romeInputFromUtc(issued || doc.captured_at).slice(0, 10)
+  const bounds = romeCalendarRange(day, day)
+
+  const query = new URLSearchParams(bounds)
+  query.set('time_basis', 'issued')
+  query.set('period', bounds ? 'custom' : 'all')
+  const payment = doc.settlement === 'MIXED' ? 'Pagamento misto'
+    : doc.settlement && settlementLabels[doc.settlement]
+  const parts = doc.settlement === 'MIXED' ? [
+    doc.cash_amount != null && `Contanti ${money.format(Number(doc.cash_amount))}`,
+    doc.card_amount != null && `Carta / Bancomat ${money.format(Number(doc.card_amount))}`,
+  ].filter(Boolean) : []
+
+  return <Box component="section" sx={{ pb: 2, mb: 2, borderBottom: 1, borderColor: 'divider' }}>
+    <Typography variant="h2">Conto e documenti collegati</Typography>
+    {payment && <Typography fontWeight={650} sx={{ mt: 1 }}>{payment}</Typography>}
+    {parts.length > 0 && <Typography variant="body2">{parts.join(' · ')}</Typography>}
+    {(table || room) && <>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, my: 1.5 }}>
+        {table && <Button component={Link} to={relatedSearchPath(query, 'table_code', table)} size="small" variant="outlined" startIcon={<SearchOutlined />}>
+          {doc.table_code === table ? 'Tavolo' : 'Tavolo associato'} {table}
+        </Button>}
+        {room && <Button component={Link} to={relatedSearchPath(query, 'room_number', room)} size="small" variant="outlined" startIcon={<SearchOutlined />}>
+          Camera {room}
+        </Button>}
+      </Box>
+      <Typography component="p" variant="caption" color="text.secondary">
+        {bounds
+          ? `Apri i documenti collegati del giorno di ${issued ? 'emissione' : 'acquisizione'}.`
+          : 'Apri i documenti collegati nello storico.'}
+      </Typography>
+    </>}
+    {doc.association_source && <Typography component="p" variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+      {doc.association_source}
+    </Typography>}
   </Box>
 }
 
@@ -118,6 +169,9 @@ export function DocumentDetailPage() {
   const params = useParams()
   const documentId = params[DOCUMENT_DETAIL_PARAM]
   const navigate = useNavigate()
+  const fromSearch: unknown = useLocation().state?.fromSearch
+  const backPath = typeof fromSearch === 'string' && (fromSearch === '/ricerca' || fromSearch.startsWith('/ricerca?'))
+    ? fromSearch : '/documenti'
   const [tab, setTab] = useState(0)
   const [raw, setRaw] = useState<string>()
   const [artifactError, setArtifactError] = useState<unknown>()
@@ -163,7 +217,7 @@ export function DocumentDetailPage() {
   }
 
   const actions = <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-    <Button startIcon={<ArrowBack />} onClick={() => navigate('/documenti')}>Indietro</Button>
+    <Button startIcon={<ArrowBack />} onClick={() => navigate(backPath)}>{backPath === '/documenti' ? 'Indietro' : 'Torna alla ricerca'}</Button>
     {canDownloadEvidence && <>
       <Button variant="outlined" startIcon={<CodeOutlined />} onClick={loadRaw}>{isFiscalMemoryExport ? 'Anteprima XML' : 'Anteprima RAW'}</Button>
       <Button startIcon={<DownloadOutlined />} onClick={() => runArtifact(() => downloadApi(`/documents/${doc.id}/txt`, `${doc.id}.txt`))}>TXT</Button>
@@ -204,6 +258,7 @@ export function DocumentDetailPage() {
       </Grid>
       <Grid size={{ xs: 12, lg: 4 }}>
         <Card><CardContent>
+          <SettlementDetails doc={doc} />
           <ReceiptHeaderDetails document={doc} />
           <Typography variant="h2" sx={{ mb: 2 }}>Provenienza</Typography>
           <StatusChip value={doc.complete ? 'COMPLETE' : 'INCOMPLETE'} />

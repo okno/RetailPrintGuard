@@ -103,6 +103,13 @@ class DashboardView(BaseModel):
     shift_reports_count: int = 0
     shift_reports_excluded: int = 0
     shift_room_charges_total: Decimal | None = None
+    room_charge_count: int = 0
+    room_charge_total: Decimal = Decimal("0.00")
+    room_charge_excluded: int = 0
+    cash_total: Decimal | None = None
+    card_total: Decimal | None = None
+    payments_unclassified_total: Decimal = Decimal("0.00")
+    payment_basis: str = ""
     observed_covers: int = 0
     covers_counted_episodes: int = 0
     covers_ambiguous_episodes: int = 0
@@ -333,6 +340,12 @@ class DocumentView(BaseModel):
     external_code: str | None = None
     order_code: str | None = None
     table_code: str | None = None
+    associated_table_code: str | None = None
+    room_number: str | None = None
+    settlement: str | None = None
+    cash_amount: Decimal | None = None
+    card_amount: Decimal | None = None
+    association_source: str | None = None
     service_mode: Literal["DINE_IN", "TAKEAWAY", "UNDETERMINED"] | None = None
     service_mode_evidence: str | None = None
     operator_code: str | None = None
@@ -504,6 +517,19 @@ class SearchHit(BaseModel):
     title: str
     subtitle: str | None = None
     highlights: list[str] = Field(default_factory=list)
+    document_type: str | None = None
+    table_code: str | None = None
+    room_number: str | None = None
+    document_code: str | None = None
+    settlement: str | None = None
+    gross_total: Decimal | None = None
+    cash_amount: Decimal | None = None
+    card_amount: Decimal | None = None
+    issued_at: datetime | None = None
+    captured_at: datetime | None = None
+    transaction_id: UUID | None = None
+    match_kind: Literal["direct", "related"] = "direct"
+    association_source: str | None = None
 
 
 class HealthView(BaseModel):

@@ -1121,7 +1121,13 @@ def create_router(context: ApiContext) -> APIRouter:
     def search(
         _: AnyUser,
         repo: Annotated[ApiRepository, Depends(repository)],
-        q: Annotated[str, Query(min_length=2, max_length=200)],
+        q: Annotated[str | None, Query(min_length=2, max_length=200)] = None,
+        table_code: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+        room_number: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
+        document_code: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+        settlement: Literal["ROOM_CHARGE", "CASH", "CARD"] | None = None,
+        associated: bool = True,
+        time_basis: Literal["captured", "issued"] = "captured",
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
         period_from: Annotated[datetime | None, Query(alias="from")] = None,
@@ -1129,11 +1135,25 @@ def create_router(context: ApiContext) -> APIRouter:
         include_technical: bool = False,
     ) -> Page[SearchHit]:
         normalized_from, normalized_to = _utc_period(period_from, period_to)
+        query = (q or "").strip()
+        criteria = {
+            "table_code": table_code.strip() if table_code is not None else None,
+            "room_number": room_number.strip() if room_number is not None else None,
+            "document_code": document_code.strip() if document_code is not None else None,
+            "settlement": settlement,
+        }
+        if (q is not None and len(query) < 2) or "" in criteria.values():
+            raise HTTPException(status_code=422, detail="Controlla i criteri di ricerca")
+        if not (query or any(criteria.values()) or normalized_from or normalized_to):
+            raise HTTPException(status_code=422, detail="Indica un testo, un filtro o un periodo")
         items, total = repo.search(
-            query=q,
+            query=query,
             limit=limit,
             offset=offset,
             filters={
+                **criteria,
+                "associated": associated,
+                "time_basis": time_basis,
                 "from": normalized_from,
                 "to": normalized_to,
                 "include_technical": include_technical,

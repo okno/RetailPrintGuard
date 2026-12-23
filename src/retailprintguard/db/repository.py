@@ -23,7 +23,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
-from sqlalchemy import JSON, Select, and_, case, func, or_, select, text, true, update
+from sqlalchemy import JSON, Select, and_, case, func, literal, or_, select, text, true, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
@@ -728,25 +728,12 @@ def _bounded_observed_covers(value: Any) -> int | None:
 
 
 def _dashboard_receipt_totals(
-    session: Session, *, document_period: Sequence[Any],
-) -> dict[str, Decimal | int | None]:
-    """Compare final sales and shift reports without adding the two sources.
+    session: Session, *, document_period: Sequence[Any], filters: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare final sales and shift reports without adding the two sources."""
+    from retailprintguard.db.settlements import load_settlements, period_totals
 
-    Resolve economic authorities and known fiscal identities before applying
-    the acquisition window. A copy imported tomorrow cannot count twice across
-    two separate daily views. Equal amounts alone never identify a duplicate.
-    """
-    ranked = _ranked_correlations()
-    members = (
-        select(
-            DocumentCorrelationMember.document_id,
-            DocumentCorrelationMember.correlation_id,
-            DocumentCorrelationMember.criteria,
-        )
-        .join(ranked, ranked.c.correlation_id == DocumentCorrelationMember.correlation_id)
-        .where(ranked.c.row_number == 1)
-        .subquery()
-    )
+    result = period_totals(load_settlements(session), filters)
     kind = _version_column(DocumentVersion.document_type, Document.document_type)
     subtype = _version_column(DocumentVersion.subtype, Document.subtype)
     code = _version_column(DocumentVersion.external_document_code, Document.external_document_code)
@@ -754,90 +741,41 @@ def _dashboard_receipt_totals(
     rows = session.execute(
         select(
             Document.id, Document.device_id, DocumentVersion.id.label("version_id"),
-            kind.label("kind"), subtype.label("subtype"), code.label("code"),
-            DocumentVersion.gross_total, DocumentVersion.complete, DocumentVersion.payment_method,
-            metadata["settlement_kind"].as_string().label("settlement"),
+            subtype.label("subtype"), code.label("code"),
+            DocumentVersion.gross_total, DocumentVersion.complete,
             metadata["report_kind"].as_string().label("report_kind"),
             metadata["z_report_number"].as_string().label("z_number"),
-            metadata["fiscal_receipt_number"].as_string().label("receipt_number"),
             metadata["shift_end_payment_total_evidence"].as_string().label("shift_evidence"),
-            members.c.correlation_id, members.c.criteria,
             and_(true(), *document_period).label("in_period"),
         )
         .select_from(Document)
         .join(DocumentVersion, DocumentVersion.document_id == Document.id)
-        .outerjoin(members, members.c.document_id == Document.id)
-        .where(
-            DocumentVersion.id == _latest_version_id(),
-            kind.in_((DocumentType.COMMERCIAL_DOCUMENT.value, DocumentType.INVOICE.value,
-                      DocumentType.SHIFT_END_REPORT.value)),
-        )
+        .where(DocumentVersion.id == _latest_version_id())
+        .where(kind == DocumentType.SHIFT_END_REPORT.value)
         .order_by(Document.captured_at, Document.id)
-    ).all()
-    authorities = {
-        row.id for row in rows
-        if row.kind == DocumentType.COMMERCIAL_DOCUMENT.value
-        and row.complete and row.gross_total is not None
-        and "ECONOMIC_TOTAL_AUTHORITY" in (row.criteria or [])
-    }
-    resolved = {row.correlation_id for row in rows if row.id in authorities}
+    )
     seen: set[tuple[Any, ...]] = set()
-    seen_documents: set[UUID] = set()
-    receipts = reports = MONEY_ZERO
-    receipt_count = report_count = excluded = 0
+    reports = MONEY_ZERO
+    report_count = excluded = 0
     rch_versions: list[UUID] = []
     for row in rows:
-        if row.id in seen_documents:
-            continue
-        seen_documents.add(row.id)
-        is_report = row.kind == DocumentType.SHIFT_END_REPORT.value
         is_rch = row.subtype == "RCH_REPORT_FINE_TURNO_LITERAL"
-        if not row.complete or row.gross_total is None:
-            if is_report and row.in_period:
-                excluded += 1
-            continue
-        identity: tuple[Any, ...] = (row.id,)
-        if is_report:
-            # Epson X is an interim cumulative reading. RCH needs the bounded
-            # payment section, never the older last-printed-amount fallback.
-            if (
-                row.report_kind == "X" or row.subtype == "EPSON_X_REPORT_OBSERVED"
-                or (is_rch and row.shift_evidence != "RCH_PRINTED_PAYMENT_SECTION_SUM")
-            ):
-                if row.in_period:
-                    excluded += 1
-                continue
-            if row.z_number or row.code:
-                identity = (row.device_id, row.kind, row.z_number or row.code)
-        else:
-            if row.settlement == "ROOM_CHARGE" or (row.payment_method or "").upper() in {
-                "ADDEBITO IN CAMERA", "NON RISCOSSO", "CORRISPETTIVO NON RISCOSSO",
-            }:
-                continue
-            if (
-                row.kind == DocumentType.COMMERCIAL_DOCUMENT.value
-                and row.correlation_id in resolved and row.id not in authorities
-            ):
-                continue
-            if row.z_number and row.receipt_number:
-                identity = (row.device_id, row.kind, row.z_number, row.receipt_number)
-            elif row.code and row.correlation_id is not None:
-                identity = (row.device_id, row.kind, row.correlation_id, row.code)
-        if identity in seen:
-            if is_report and row.in_period:
+        identity = (row.device_id, row.z_number or row.code or row.id)
+        if (
+            not row.complete or row.gross_total is None
+            or row.report_kind == "X" or row.subtype == "EPSON_X_REPORT_OBSERVED"
+            or (is_rch and row.shift_evidence != "RCH_PRINTED_PAYMENT_SECTION_SUM")
+            or identity in seen
+        ):
+            if row.in_period:
                 excluded += 1
             continue
         seen.add(identity)
-        if not row.in_period:
-            continue
-        if is_report:
+        if row.in_period:
             reports += row.gross_total
             report_count += 1
             if is_rch:
                 rch_versions.append(row.version_id)
-        else:
-            receipts += row.gross_total
-            receipt_count += 1
     room_charges = None
     if rch_versions:
         room_charges = session.scalar(
@@ -848,8 +786,7 @@ def _dashboard_receipt_totals(
             )
         ) or MONEY_ZERO
     return {
-        "observed_receipts_total": receipts,
-        "observed_receipts_count": receipt_count,
+        **result,
         "shift_reports_total": reports,
         "shift_reports_count": report_count,
         "shift_reports_excluded": excluded,
@@ -2226,7 +2163,9 @@ class SqlAlchemyApiRepository:
                     DocumentType.KITCHEN_ORDER,
                 )
             )
-            receipt_totals = _dashboard_receipt_totals(session, document_period=document_period)
+            receipt_totals = _dashboard_receipt_totals(
+                session, document_period=document_period, filters=filters,
+            )
             department_quantities = _dashboard_sales_department_quantities(
                 session,
                 document_period=document_period,
@@ -3997,9 +3936,26 @@ class SqlAlchemyApiRepository:
             return self._document_views(session, documents), count
 
     def get_document(self, document_id: UUID) -> DocumentView | None:
-        with self._read() as session:
+        from retailprintguard.db.settlements import load_settlements
+
+        with self._snapshot_read() as session:
             document = session.get(Document, document_id)
-            return None if document is None else self._document_view(session, document)
+            if document is None:
+                return None
+            view = self._document_view(session, document)
+            if view is None:
+                return None
+            entry = load_settlements(session).get(document_id)
+            if entry is None:
+                return view
+            return view.model_copy(update={
+                "room_number": entry.room_number,
+                "settlement": entry.settlement,
+                "cash_amount": entry.cash_amount,
+                "card_amount": entry.card_amount,
+                "associated_table_code": entry.table_code,
+                "association_source": entry.association_source,
+            })
 
     @staticmethod
     def _raw_direction(direction: str) -> str:
@@ -5150,114 +5106,220 @@ class SqlAlchemyApiRepository:
         offset: int,
         filters: dict[str, Any] | None = None,
     ) -> tuple[list[SearchHit], int]:
+        """Page all visible entities, expanding explicit filters by one verified link."""
+        from retailprintguard.db.settlements import load_settlements
+
         limit, offset = _page(limit, offset, maximum=200)
         filters = filters or {}
         value = query.strip()
-        if len(value) < 2:
+        table = (filters.get("table_code") or "").strip().upper()
+        room = "".join((filters.get("room_number") or "").upper().split())
+        code = (filters.get("document_code") or "").strip().upper()
+        settlement = filters.get("settlement")
+        structured = bool(table or room or code or settlement)
+        lower, upper = filters.get("from"), filters.get("to")
+        if (value and len(value) < 2) or not (value or structured or lower or upper):
             return [], 0
-        escaped_value = value.replace("%", r"\%").replace("_", r"\_")
-        pattern = f"%{escaped_value}%"
-        amount = _as_decimal(value.replace(",", "."))
-        with self._read() as session:
-            document_period = []
-            order_period = []
-            device_period = []
-            if filters.get("from") is not None:
-                document_period.append(Document.captured_at >= filters["from"])
-                order_period.append(Order.opened_at >= filters["from"])
-                device_period.append(Device.created_at >= filters["from"])
-            if filters.get("to") is not None:
-                document_period.append(Document.captured_at < filters["to"])
-                order_period.append(Order.opened_at < filters["to"])
-                device_period.append(Device.created_at < filters["to"])
-            document_predicates = [
-                _version_column(
-                    DocumentVersion.external_document_code,
-                    Document.external_document_code,
-                ).ilike(pattern, escape="\\"),
-                _version_column(
-                    DocumentVersion.external_document_code_suffix,
-                    Document.external_document_code_suffix,
-                ).ilike(pattern, escape="\\"),
-                _version_column(
-                    DocumentVersion.commercial_reference_code,
-                    Document.commercial_reference_code,
-                ).ilike(pattern, escape="\\"),
-                _version_column(DocumentVersion.order_code, Document.order_code).ilike(
-                    pattern, escape="\\"
-                ),
-                _version_column(DocumentVersion.table_code, Document.table_code).ilike(
-                    pattern, escape="\\"
-                ),
-                _version_column(DocumentVersion.operator_code, Document.operator_code).ilike(
-                    pattern, escape="\\"
-                ),
-                Device.external_id.ilike(pattern, escape="\\"),
-                Device.name.ilike(pattern, escape="\\"),
-                DocumentVersion.normalized_text.ilike(pattern, escape="\\"),
-                DocumentVersion.source_payload_sha256.ilike(pattern, escape="\\"),
-                DocumentVersion.id.in_(
-                    select(DocumentLine.document_version_id).where(
-                        DocumentLine.description.ilike(pattern, escape="\\")
-                    )
-                ),
-            ]
-            if amount is not None:
-                document_predicates.append(DocumentVersion.gross_total == amount)
-            document_rows = session.execute(
-                select(Document, DocumentVersion)
+
+        def period(timestamp: Any) -> list[Any]:
+            conditions = []
+            if lower is not None:
+                conditions.append(timestamp >= lower)
+            if upper is not None:
+                conditions.append(timestamp < upper)
+            return conditions
+
+        def semantic(name: str) -> Any:
+            return _version_column(getattr(DocumentVersion, name), getattr(Document, name))
+
+        issued_at = func.coalesce(
+            semantic("application_timestamp"), semantic("document_timestamp"),
+            semantic("rch_footer_timestamp"),
+        )
+        when = (
+            func.coalesce(issued_at, Document.captured_at)
+            if filters.get("time_basis") == "issued" else Document.captured_at
+        )
+        with self._snapshot_read() as session:
+            base = (
+                select(
+                    Document.id.label("id"), literal("DOCUMENT").label("kind"),
+                    when.label("sort_at"),
+                )
+                .select_from(Document)
                 .join(Device, Device.id == Document.device_id)
-                .join(DocumentVersion, DocumentVersion.id == _latest_version_id())
-                .where(
-                    or_(*document_predicates),
-                    *(
-                        ()
-                        if filters.get("include_technical")
-                        else (_operator_visible_document(),)
+                .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+                .where(DocumentVersion.id == _latest_version_id())
+                .where(*period(when))
+            )
+            if not filters.get("include_technical"):
+                base = base.where(_operator_visible_document())
+            documents = base
+            # One escape character works for both SQLite and MariaDB, including
+            # literal wildcard searches and strings ending in a backslash.
+            pattern = "%" + value.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+            def contains(*columns: Any) -> Any:
+                return or_(*(column.ilike(pattern, escape="!") for column in columns))
+
+            if value:
+                predicates = [
+                    contains(
+                        semantic("external_document_code"),
+                        semantic("external_document_code_suffix"),
+                        semantic("commercial_reference_code"), semantic("order_code"),
+                        semantic("table_code"), semantic("operator_code"), Device.external_id,
+                        Device.name, DocumentVersion.normalized_text,
+                        DocumentVersion.source_payload_sha256,
                     ),
-                    *document_period,
+                    DocumentVersion.id.in_(
+                        select(DocumentLine.document_version_id)
+                        .where(contains(DocumentLine.description))
+                    ),
+                ]
+                amount = _as_decimal(value.replace(",", "."))
+                if amount is not None and amount.is_finite() and amount.adjusted() < 16:
+                    predicates.append(DocumentVersion.gross_total == amount)
+                documents = documents.where(or_(*predicates))
+
+            entries = load_settlements(session) if structured else None
+            related: set[UUID] = set()
+            if entries is not None:
+                if room or settlement:
+                    def matches(entry: Any) -> bool:
+                        if room and (entry.room_number or "").strip().upper() != room:
+                            return False
+                        if settlement and not entry.counted:
+                            return False
+                        if entry.settlement == "MIXED":
+                            if settlement == "CARD":
+                                return entry.card_amount is not None
+                            if settlement == "CASH":
+                                return entry.cash_amount is not None
+                        return settlement is None or entry.settlement == settlement
+
+                    eligible = [key for key, entry in entries.items() if matches(entry)]
+                    if not eligible:
+                        return [], 0
+                    documents = documents.where(Document.id.in_(eligible))
+                if table:
+                    mapped = [
+                        key for key, entry in entries.items()
+                        if (entry.table_code or "").strip().upper() == table
+                    ]
+                    documents = documents.where(or_(
+                        func.upper(func.trim(semantic("table_code"))) == table,
+                        Document.id.in_(mapped),
+                    ))
+                if code:
+                    mapped = [
+                        key for key, entry in entries.items()
+                        if (entry.document_code or "").strip().upper() == code
+                    ]
+                    documents = documents.where(or_(
+                        func.upper(func.trim(semantic("external_document_code"))) == code,
+                        func.upper(func.trim(semantic("external_document_code_suffix"))) == code,
+                        func.upper(func.trim(semantic("commercial_reference_code"))) == code,
+                        Document.id.in_(mapped),
+                    ))
+                if filters.get("associated", True):
+                    # Only visible, in-period matches may introduce linked rows.
+                    # Reapply both boundaries to the linked rows as well.
+                    direct = set(session.scalars(documents))
+                    if not direct:
+                        return [], 0
+                    for key in direct:
+                        entry = entries.get(key)
+                        if entry is not None:
+                            related.update(entry.related_ids)
+                    related.difference_update(direct)
+                    if related:
+                        documents = base.where(Document.id.in_(direct | related))
+
+            keys = documents
+            if value and not structured:
+                devices = select(
+                    Device.id, literal("DEVICE"), Device.created_at,
+                ).where(
+                    contains(
+                        Device.external_id, Device.name, Device.mac_address,
+                        Device.department, Device.role,
+                    ),
+                    *period(Device.created_at),
                 )
-                .order_by(Document.captured_at.desc())
-                .limit(500)
+                orders = select(Order.id, literal("ORDER"), Order.opened_at).where(
+                    _order_has_current_correlation(),
+                    contains(Order.order_code, Order.table_code, Order.operator_code),
+                    *period(Order.opened_at),
+                )
+                keys = documents.union_all(devices, orders)
+
+            # Count and order the full result, then hydrate only the requested
+            # page. The old per-type truncation lost hits past the first 500.
+            grouped = keys.subquery()
+            page = session.execute(
+                select(grouped, func.count().over().label("total_hits"))
+                .order_by(grouped.c.sort_at.desc(), grouped.c.id.desc(), grouped.c.kind)
+                .limit(limit).offset(offset)
             ).all()
-            hits: list[SearchHit] = [
-                SearchHit(
-                    entity_type="DOCUMENT",
-                    entity_id=document.id,
-                    occurred_at=(
-                        _version_value(version, document, "document_timestamp")
-                        or document.captured_at
-                    ),
-                    title=(
-                        _version_value(version, document, "external_document_code")
-                        or _version_value(version, document, "order_code")
-                        or _version_value(version, document, "document_type")
-                    ),
-                    subtitle=(
-                        f"{_version_value(version, document, 'document_type')} · "
-                        f"{_version_value(version, document, 'table_code') or '-'}"
-                    ),
-                    highlights=[value],
+            if not page:
+                total = session.scalar(select(func.count()).select_from(grouped)) if offset else 0
+                return [], int(total or 0)
+
+            def ids(kind: str) -> list[UUID]:
+                return [row.id for row in page if row.kind == kind]
+
+            hits: dict[tuple[str, UUID], SearchHit] = {}
+            document_ids = ids("DOCUMENT")
+            if document_ids:
+                if entries is None:
+                    entries = load_settlements(session)
+                rows = session.execute(
+                    select(
+                        Document.id, Document.captured_at, issued_at.label("issued_at"),
+                        semantic("document_type").label("document_type"),
+                        semantic("external_document_code").label("document_code"),
+                        semantic("order_code").label("order_code"),
+                        semantic("table_code").label("table_code"),
+                        DocumentVersion.gross_total, Device.name.label("device_name"),
+                    )
+                    .select_from(Document)
+                    .join(Device, Device.id == Document.device_id)
+                    .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+                    .where(DocumentVersion.id == _latest_version_id())
+                    .where(Document.id.in_(document_ids))
                 )
-                for document, version in document_rows
-            ]
-            for device in session.scalars(
-                select(Device)
-                .where(
-                    or_(
-                        Device.external_id.ilike(pattern, escape="\\"),
-                        Device.name.ilike(pattern, escape="\\"),
-                        Device.mac_address.ilike(pattern, escape="\\"),
-                        Device.department.ilike(pattern, escape="\\"),
-                        Device.role.ilike(pattern, escape="\\"),
-                    ),
-                    *device_period,
-                )
-                .order_by(Device.external_id)
-                .limit(100)
-            ):
-                hits.append(
-                    SearchHit(
+                for item in rows:
+                    entry = entries.get(item.id)
+                    doc_code = item.document_code or (entry.document_code if entry else None)
+                    is_related = item.id in related
+                    hits["DOCUMENT", item.id] = SearchHit(
+                        entity_type="DOCUMENT",
+                        entity_id=item.id,
+                        occurred_at=item.issued_at or item.captured_at,
+                        title=doc_code or item.order_code or item.document_type or "Documento",
+                        subtitle=item.device_name,
+                        highlights=[value] if value and not is_related else [],
+                        document_type=item.document_type,
+                        table_code=item.table_code or (entry.table_code if entry else None),
+                        room_number=entry.room_number if entry else None,
+                        document_code=doc_code,
+                        settlement=entry.settlement if entry else None,
+                        gross_total=(
+                            entry.amount if entry and entry.counted
+                            else item.gross_total
+                        ),
+                        cash_amount=entry.cash_amount if entry else None,
+                        card_amount=entry.card_amount if entry else None,
+                        issued_at=item.issued_at,
+                        captured_at=item.captured_at,
+                        transaction_id=entry.transaction_id if entry else None,
+                        match_kind="related" if is_related else "direct",
+                        association_source=entry.association_source if entry else None,
+                    )
+            if device_ids := ids("DEVICE"):
+                for device in session.scalars(select(Device).where(Device.id.in_(device_ids))):
+                    hits["DEVICE", device.id] = SearchHit(
                         entity_type="DEVICE",
                         entity_id=device.id,
                         occurred_at=device.created_at,
@@ -5268,33 +5330,18 @@ class SqlAlchemyApiRepository:
                         ),
                         highlights=[value],
                     )
-                )
-            for order in session.scalars(
-                select(Order)
-                .where(
-                    _order_has_current_correlation(),
-                    or_(
-                        Order.order_code.ilike(pattern, escape="\\"),
-                        Order.table_code.ilike(pattern, escape="\\"),
-                        Order.operator_code.ilike(pattern, escape="\\"),
-                    ),
-                    *order_period,
-                )
-                .order_by(Order.opened_at.desc())
-                .limit(500)
-            ).all():
-                hits.append(
-                    SearchHit(
+            if order_ids := ids("ORDER"):
+                for order in session.scalars(select(Order).where(Order.id.in_(order_ids))):
+                    hits["ORDER", order.id] = SearchHit(
                         entity_type="ORDER",
                         entity_id=order.id,
                         occurred_at=order.opened_at,
                         title=order.order_code,
                         subtitle=f"Tavolo {order.table_code or '-'}",
+                        table_code=order.table_code,
                         highlights=[value],
                     )
-                )
-            hits.sort(key=lambda item: (item.occurred_at, str(item.entity_id)), reverse=True)
-            return hits[offset : offset + limit], len(hits)
+            return [hits[row.kind, row.id] for row in page], page[0].total_hits
 
     def _append_audit_session(self, session: Session, entry: AuditEntry) -> None:
         scope = "audit:global"

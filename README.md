@@ -25,6 +25,29 @@ le letture intermedie X. Gli addebiti in camera indicati da RCH fanno parte di
 questo totale. Le due colonne coprono fonti diverse e non vanno sommate.
 Una chiusura può essere acquisita in un periodo successivo alle vendite.
 
+## Pagamenti e ricerca
+
+La proiezione settlements-1 rilegge le versioni attive dello storico senza alterare
+le catture. Conta l’addebito solo per un documento completo con importo e con
+entrambe le righe “Conto: Camera” seguita da un numero e “CORRISPETTIVO NON RISCOSSO”.
+Il suffisso della camera può avere uno spazio prima della lettera. Gli addebiti
+a zero euro entrano nel conteggio. Le chiusure rimangono un confronto separato.
+
+Le quote di contanti e carta provengono dai pagamenti documentati. Per le copie
+RCH si controllano il registratore, il riferimento, il tavolo o ordine e i totali.
+Il resto si sottrae una volta dai contanti. Con progressivo discordante serve
+anche un prodotto coincidente entro dieci secondi e l’abbinamento è segnalato.
+I metodi residui restano separati. La ricerca usa l’ora italiana e consente di
+scegliere emissione o acquisizione. Se l’emissione è assente, il filtro usa
+l’acquisizione e il risultato mantiene l’indicazione di orario mancante.
+Un tavolo suggerito da una comanda richiede prodotti in comune e un unico
+tavolo compatibile. L’intervallo è di cinque minuti per un singolo prodotto
+e fino a novanta minuti per più prodotti. Il collegamento è indicativo.
+
+Il modulo in deploy/discord/settlement_report.py formatta i totali aggregati del
+giorno civile italiano già presenti nell’API per il riepilogo di mezzanotte.
+Per gli snapshot precedenti omette le voci assenti.
+
 ## Segnale delle comande
 
 Per le Comande CUCINA il parser attende la pubblicazione di `.ready` dopo la
@@ -32,7 +55,7 @@ chiusura della sessione TCP. PIZZERIA mantiene l’avviso anticipato. Il comando
 manuale resta immediato. Il log registra l’invio TCP. L’ascolto sul posto è
 necessario per confermare che la stampante abbia emesso il suono.
 
-> Stato della release 0.5.16. I test software sintetici coprono relay,
+> Stato della release 0.5.17. I test software sintetici coprono relay,
 > spool, configurazione, import, correlazione, regole, modelli e API. Il collaudo
 > su hardware reale, il confronto PCAP direct-vs-proxy e l'installazione sul
 > target Debian 12 non sono ancora attestati da questo repository. Consultare

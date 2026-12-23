@@ -5,6 +5,14 @@ la struttura di Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.5.17] — 2026-12-23
+
+- La dashboard separa contanti, carta e bancomat dagli addebiti in camera.
+  Importi netti e conteggi sono calcolati sui documenti del periodo.
+- La ricerca per camera, tavolo, documento, orario e pagamento mostra anche i
+  collegamenti e segnala i tavoli probabili. Il dettaglio conserva il dato originale.
+- Il riepilogo di mezzanotte usa gli stessi aggregati, senza indicare camere o ospiti.
+
 ## [0.5.16] — 2026-12-22
 
 - La dashboard confronta gli importi degli scontrini e delle fatture con le

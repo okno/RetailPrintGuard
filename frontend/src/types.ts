@@ -95,7 +95,17 @@ export interface DashboardReceipts {
   shift_reports_excluded?: number
 }
 
-export interface Dashboard extends DashboardReceipts {
+export interface DashboardPayments {
+  room_charge_count?: number
+  room_charge_total?: string
+  room_charge_excluded?: number
+  cash_total?: string | null
+  card_total?: string | null
+  payment_basis?: string
+  payments_unclassified_total?: string
+}
+
+export interface Dashboard extends DashboardReceipts, DashboardPayments {
   documents: number
   observed_covers?: number
   covers_counted_episodes?: number
@@ -291,6 +301,12 @@ export interface DocumentRecord {
   external_code?: string
   order_code?: string
   table_code?: string
+  room_number?: string | null
+  settlement?: 'ROOM_CHARGE' | 'CARD' | 'CASH' | 'MIXED' | null
+  cash_amount?: string | null
+  card_amount?: string | null
+  associated_table_code?: string | null
+  association_source?: string | null
   service_mode?: 'DINE_IN' | 'TAKEAWAY' | 'UNDETERMINED' | null
   service_mode_evidence?: string | null
   covers?: number

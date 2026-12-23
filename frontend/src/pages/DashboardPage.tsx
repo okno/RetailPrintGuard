@@ -2,13 +2,16 @@ import {
   AssignmentLateOutlined,
   AccessTimeOutlined,
   ArrowForwardOutlined,
+  CreditCardOutlined,
   DescriptionOutlined,
   DevicesOutlined,
   EuroOutlined,
   HistoryOutlined,
+  HotelOutlined,
   GroupsOutlined,
   LocalCafeOutlined,
   LocalPizzaOutlined,
+  PaymentsOutlined,
   PercentOutlined,
   PriceChangeOutlined,
   ReceiptLongOutlined,
@@ -17,7 +20,7 @@ import {
   WarningAmberOutlined,
   UpdateOutlined,
 } from '@mui/icons-material'
-import { Alert, Box, Button, Card, CardContent, Chip, Grid, LinearProgress, List, ListItem, ListItemText, Paper, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, Grid, LinearProgress, List, ListItem, ListItemText, Paper, Stack, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -35,7 +38,7 @@ import { discountDrilldownPath, discountMoney } from '../discountPresentation'
 import { shortDateTime } from '../format'
 import { apiPeriodParams } from '../period'
 import { transactionDetailPath } from '../routes'
-import type { Dashboard, DashboardReceipts, DashboardTrafficTrend, Device, Diagnostics, Page, Transaction } from '../types'
+import type { Dashboard, DashboardPayments, DashboardReceipts, DashboardTrafficTrend, Device, Diagnostics, Page, Transaction } from '../types'
 
 const euros = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' })
 const quantities = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 4 })
@@ -88,6 +91,79 @@ export function ReceiptTotals({ data }: { data: DashboardReceipts }) {
     <Typography component="p" variant="caption" color="text.secondary" sx={{ px: 2, py: 1, bgcolor: 'action.hover' }}>
       Confronta i totali senza sommarli. Le chiusure possono arrivare dopo il periodo selezionato. Gli importi derivano dai documenti, senza verifica bancaria.
     </Typography>
+  </Card>
+}
+
+export function PaymentTotals({ data, period }: { data: DashboardPayments; period: URLSearchParams }) {
+  const count = data.room_charge_count
+  const paymentPath = (settlement: string) => routeWithPeriod('/ricerca', period, {
+    settlement,
+    associated: 'false',
+    period: period.has('from') || period.has('to') ? 'custom' : 'all',
+  })
+  const excluded = data.room_charge_excluded ?? 0
+  const details = [
+    data.payment_basis,
+    Number(data.payments_unclassified_total) > 0
+      ? `${discountMoney(data.payments_unclassified_total)} · altri metodi o importi non classificati` : null,
+    count !== undefined ? 'Addebiti dai documenti del periodo, separati dagli incassi' : null,
+    excluded > 0 ? `${excluded} ${excluded === 1 ? 'documento escluso' : 'documenti esclusi'} dal conteggio degli addebiti` : null,
+  ].filter(Boolean)
+  const amountStyle = {
+    mt: 0.75, fontWeight: 750, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere',
+    fontSize: { xs: '1.2rem', sm: '1.45rem' },
+  }
+  const room = <Box sx={{ minWidth: 0, p: { xs: 1.5, sm: 2 }, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+    <Box sx={{ minWidth: 0 }}>
+      <Stack direction="row" spacing={1} alignItems="center">
+        <HotelOutlined color="primary" fontSize="small" />
+        <Typography component="h3" variant="body2" fontWeight={650}>Addebiti in camera</Typography>
+      </Stack>
+      <Typography component="p" variant="h5" sx={amountStyle}>{discountMoney(data.room_charge_total)}</Typography>
+    </Box>
+    <Box sx={{ textAlign: 'center', pl: 1.5, borderLeft: 1, borderColor: 'divider' }}>
+      <Typography component="p" variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>N. addebiti</Typography>
+      <Typography component="p" variant="h5" sx={amountStyle}>{count ?? '—'}</Typography>
+    </Box>
+    {count !== undefined && <ArrowForwardOutlined color="primary" fontSize="small" />}
+  </Box>
+  return <Card component="section" aria-label="Pagamenti e addebiti del periodo">
+    <Box sx={{
+      display: 'grid', alignItems: 'stretch',
+      gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(2, minmax(0, 1fr)) minmax(0, 1.6fr)' },
+    }}>
+      {[
+        { key: 'CARD', label: 'Carta / Bancomat', icon: <CreditCardOutlined color="primary" fontSize="small" />, value: data.card_total },
+        { key: 'CASH', label: 'Contanti', icon: <PaymentsOutlined color="primary" fontSize="small" />, value: data.cash_total },
+      ].map(({ key, label, icon, value }, i) => {
+        const tile = <Box sx={{ minWidth: 0, p: { xs: 1.5, sm: 2 } }}>
+          <Stack direction="row" spacing={0.75} alignItems="center">
+            <Box sx={{ display: { xs: 'none', sm: 'flex' } }}>{icon}</Box>
+            <Typography component="h3" variant="body2" fontWeight={650} sx={{ flex: 1, minWidth: 0 }}>{label}</Typography>
+            {value != null && <ArrowForwardOutlined color="primary" fontSize="small" />}
+          </Stack>
+          <Typography component="p" variant="h5" sx={amountStyle}>{discountMoney(value)}</Typography>
+        </Box>
+        return <Box key={key} sx={{ minWidth: 0, borderLeft: i, borderColor: 'divider' }}>
+          {value == null ? tile : <CardActionArea
+            component={Link} to={paymentPath(key)} sx={{ height: '100%' }}
+            title={`Cerca i pagamenti del periodo · ${label}`}
+          >{tile}</CardActionArea>}
+        </Box>
+      })}
+      <Box sx={{
+        gridColumn: { xs: '1 / -1', md: 'auto' }, minWidth: 0,
+        borderTop: { xs: 1, md: 0 }, borderLeft: { xs: 0, md: 1 }, borderColor: 'divider',
+      }}>
+        {count === undefined ? room : <CardActionArea
+          component={Link} to={paymentPath('ROOM_CHARGE')} sx={{ height: '100%' }}
+          title="Apri gli addebiti in camera del periodo"
+        >{room}</CardActionArea>}
+      </Box>
+    </Box>
+    {details.length > 0 && <Typography component="p" variant="caption" color="text.secondary" sx={{ px: 2, py: 1, bgcolor: 'action.hover' }}>
+      {details.join(' · ')}
+    </Typography>}
   </Card>
 }
 
@@ -223,6 +299,7 @@ export function DashboardPage() {
       </Box>
       <Grid container spacing={2.2}>
         <Grid size={12}><ReceiptTotals data={data} /></Grid>
+        <Grid size={12}><PaymentTotals data={data} period={period} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Documenti completi" value={documentCount} helper={`${preBills} preconti completi nel periodo`} icon={<DescriptionOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'complete' })} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Primo documento acquisito" value={data.first_document_captured_at ? shortDateTime.format(new Date(data.first_document_captured_at)) : 'Nessun documento'} helper="Data e ora di acquisizione · ora italiana" icon={<AccessTimeOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'all' })} /></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 4 }}><StatCard label="Ultimo documento acquisito" value={data.last_document_captured_at ? shortDateTime.format(new Date(data.last_document_captured_at)) : 'Nessun documento'} helper="Data e ora di acquisizione · ora italiana" icon={<UpdateOutlined />} to={routeWithPeriod('/documenti', period, { document_scope: 'all' })} /></Grid>

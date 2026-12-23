@@ -12,6 +12,8 @@ segnale alla stampante configurata. Dalla versione 0.5.16 il parser aspetta
 la chiusura della sessione per le Comande del reparto CUCINA. La prova manuale
 resta immediata. La dashboard richiede il core 0.5.16 per confrontare gli
 importi degli scontrini e delle fatture con le chiusure RCH ed Epson.
+Per ricerca associata, quote di pagamento e addebiti per camera usare il
+frontend e il core 0.5.17 o successivi.
 
 ## Configurazione
 
