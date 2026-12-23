@@ -129,6 +129,75 @@ def test_confirmed_commercial_receipt_exposes_item_discount_payment_and_table():
     assert _parse(request, response) == (receipt, reverse)
 
 
+def test_item_discounts_apply_once_per_line_and_retain_absolute_command_spans():
+    first = (
+        '<printRecItemAdjustment description="Riduzione A" adjustmentType="3" amount="4,50"/>'
+    )
+    second = (
+        '<printRecItemAdjustment description="Riduzione B" adjustmentType="3" amount="0,50"/>'
+    )
+    request = _receipt_request(
+        item=(
+            '<printRecItem description="Articolo A" quantity="3" unitPrice="5,00"/>'
+            f'{first}'
+            '<printRecItem description="Articolo B" quantity="1" unitPrice="2,00"/>'
+        ),
+        adjustment=second,
+        payment='<printRecTotal description="Bancomat" payment="12,00" paymentType="2"/>',
+    )
+    response = _response(RECEIPT_FIELDS.replace("3,50", "12,00"))
+    raw = _receipt_request() + request
+    receipt = _parse(raw, _response(RECEIPT_FIELDS) + response)[1]
+    assert receipt.type is DocumentType.COMMERCIAL_DOCUMENT and receipt.complete
+    assert receipt.gross_total == receipt.payments[0].amount == Decimal("12.00")
+    assert receipt.payments[0].method == "BANCOMAT"
+    assert receipt.discount_total == Decimal("5.00")
+    assert receipt.raw_metadata["subtotal_modifiers"] == []
+    assert [line.state for line in receipt.lines] == [
+        "SALE_ITEM", "ITEM_DISCOUNT", "SALE_ITEM", "ITEM_DISCOUNT",
+    ]
+    for line, tag, amount in zip(
+        receipt.lines[1::2], (first, second), ("4.50", "0.50"), strict=True,
+    ):
+        assert line.discount == Decimal(amount) and line.line_total == -Decimal(amount)
+        span = line.source
+        assert span.direction == "CLIENT_TO_DEVICE"
+        assert raw[span.offset:span.offset + span.length] == tag.encode()
+
+
+_ITEM_DISCOUNT = (
+    '<printRecItemAdjustment description="Riduzione" adjustmentType="3" amount="1,50"/>'
+)
+
+
+@pytest.mark.parametrize("adjustment", [
+    _ITEM_DISCOUNT.replace("1,50", "0"),
+    _ITEM_DISCOUNT.replace("1,50", "-1,50"),
+    _ITEM_DISCOUNT.replace("1,50", "5,01"),
+    _ITEM_DISCOUNT.replace('adjustmentType="3"', 'adjustmentType="6"'),
+    _ITEM_DISCOUNT * 2,
+    '<printRecMessage message="Nota"/>' + _ITEM_DISCOUNT,
+    '<printRecTotal description="Contanti" payment="1,00" paymentType="0"/>' + _ITEM_DISCOUNT,
+])
+def test_unbounded_or_detached_item_discount_remains_opaque(adjustment):
+    receipt = _parse(_receipt_request(adjustment=adjustment), _response(RECEIPT_FIELDS))[0]
+    assert receipt.type is DocumentType.UNKNOWN
+    assert not receipt.complete and receipt.gross_total is None
+    assert receipt.lines == receipt.payments == ()
+
+
+def test_item_discount_requires_reconciled_fiscal_response_and_payment():
+    request = _receipt_request(adjustment=_ITEM_DISCOUNT)
+    assert _parse(request)[0].type is DocumentType.UNKNOWN
+    wrong_total = _response(RECEIPT_FIELDS.replace("3,50", "3,51"))
+    assert not _parse(request, wrong_total)[0].complete
+    wrong_payment = _receipt_request(
+        adjustment=_ITEM_DISCOUNT,
+        payment='<printRecTotal description="Contanti" payment="3,51" paymentType="0"/>',
+    )
+    assert not _parse(wrong_payment, _response(RECEIPT_FIELDS))[0].complete
+
+
 def test_two_fiscal_receipts_in_one_capture_remain_distinct_and_takeaway_is_structured():
     request = _receipt_request(
         item=(

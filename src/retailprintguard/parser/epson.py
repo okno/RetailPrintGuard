@@ -32,7 +32,7 @@ from retailprintguard.common.service_mode import classify_service_mode
 from retailprintguard.parser import opaque
 
 PARSER_NAME = "retailprintguard-epson-observed"
-PARSER_VERSION = "1.1.0"
+PARSER_VERSION = "1.2.0"
 MAX_STREAM_BYTES = 8 * 1024 * 1024
 MAX_BODY_BYTES = 256 * 1024
 MAX_HEADER_BYTES = 16 * 1024
@@ -48,7 +48,7 @@ _RECEIPT_TIME = re.compile(r"([0-9]{1,2}):([0-9]{1,2})\Z")
 _TABLE_MESSAGE = re.compile(r"\s*Tavolo\s*:\s*([A-Za-z0-9][A-Za-z0-9/-]{0,31})\s*\Z", re.I)
 _ORDER_MESSAGE = re.compile(r"\s*Ordine\s*:\s*([A-Za-z0-9][A-Za-z0-9/-]{0,31})\s*\Z", re.I)
 _RECEIPT_COMMANDS = frozenset({
-    "beginFiscalReceipt", "endFiscalReceipt", "printRecItem",
+    "beginFiscalReceipt", "endFiscalReceipt", "printRecItem", "printRecItemAdjustment",
     "printRecSubtotalAdjustment", "printRecTotal", "printRecMessage",
     "openDrawer", "displayText",
 })
@@ -359,7 +359,9 @@ def _fiscal_receipt_document(
             if match := _ORDER_MESSAGE.fullmatch(message):
                 order_codes.add(match[1])
             continue
-        if tag not in {"printRecItem", "printRecSubtotalAdjustment", "printRecTotal"}:
+        if tag not in {
+            "printRecItem", "printRecItemAdjustment", "printRecSubtotalAdjustment", "printRecTotal",
+        }:
             continue
         if not begin < index < end:
             raise _Unsupported("receipt_command_outside_boundaries")
@@ -378,6 +380,25 @@ def _fiscal_receipt_document(
                 description=description, quantity=quantity, unit_price=unit,
                 line_total=line_total, state="SALE_ITEM", raw_text=description,
                 source=span,
+            ))
+        elif tag == "printRecItemAdjustment":
+            # Observed type 3 carries the full discount on the preceding line,
+            # including all units. Preserve the command as a separate signed row.
+            if child.get("adjustmentType") != "3" or names[index - 1] != "printRecItem":
+                raise _Unsupported("receipt_item_adjustment_unsupported")
+            amount = _money(child.get("amount"))
+            description = (child.get("description") or "").strip()
+            item_total = economic_lines[-1].line_total
+            if (
+                item_total is None or not 0 < amount <= item_total
+                or not description or len(description) > 191
+            ):
+                raise _Unsupported("receipt_item_adjustment_invalid")
+            discount_total = _bounded_money(discount_total + amount)
+            economic_lines.append(DocumentLine(
+                sequence=len(economic_lines) + 1, description=description,
+                discount=amount, line_total=-amount, state="ITEM_DISCOUNT",
+                raw_text=description, source=span,
             ))
         elif tag == "printRecSubtotalAdjustment":
             if payments:

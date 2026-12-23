@@ -1090,8 +1090,14 @@ class FraudWorker:
             parameters = dict(default.parameters)
             parameters.update(self._parameter_overrides.get(default.code, {}))
             safe_parameters = _json_safe(parameters)
+            # Only these two rules consume the new typed Epson item adjustment.
+            implementation = (
+                "rpg-fraud-1.5.3" if default.code in {
+                    "NEGATIVE_OR_ZERO_VALUE_ITEM", "EXTREME_PRINTED_DISCOUNT",
+                } else FRAUD_ENGINE_VERSION
+            )
             desired_fingerprint = rule_configuration_fingerprint(
-                implementation_version=FRAUD_ENGINE_VERSION,
+                implementation_version=implementation,
                 enabled=rule.enabled,
                 severity=default.severity.value,
                 weight=default.weight,
@@ -1110,7 +1116,7 @@ class FraudWorker:
                 version = FraudRuleVersion(
                     fraud_rule_id=rule.id,
                     version=1 if latest is None else latest.version + 1,
-                    implementation_version=FRAUD_ENGINE_VERSION,
+                    implementation_version=implementation,
                     configuration_fingerprint=desired_fingerprint,
                     enabled=rule.enabled,
                     severity=default.severity.value,

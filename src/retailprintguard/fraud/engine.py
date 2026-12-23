@@ -1835,7 +1835,15 @@ class FraudEngine:
                 if (document.id, line.sequence) in authorized_lines:
                     continue
                 if (
-                    line.state == "SUBTOTAL_DISCOUNT"
+                    (
+                        line.state == "SUBTOTAL_DISCOUNT"
+                        or (
+                            line.state == "ITEM_DISCOUNT"
+                            and document.parser_name == "retailprintguard-epson-observed"
+                            and document.parser_version == "1.2.0"
+                            and analyze_document_discounts(document).arithmetic_reconciled
+                        )
+                    )
                     and line.discount is not None
                     and line.discount > ZERO
                     and line.line_total == -line.discount
@@ -1843,7 +1851,7 @@ class FraudEngine:
                     and line.unit_price is None
                     and line.modified_unit_price is None
                 ):
-                    # A reconciled, typed fiscal subtotal adjustment is not an item.
+                    # Explicit fiscal adjustments are separate from sale items.
                     continue
                 effective_unit_price = (
                     line.modified_unit_price

@@ -40,7 +40,7 @@ def _document(label="SCONTO DIPENDENTI 30% [-30%]", discount="-3.60", total="8.4
     }
 
 
-def _epson_soap_sale(*, rate: int, multi_item: bool = False):
+def _epson_soap_sale(*, rate: int, multi_item: bool = False, by_line: bool = False):
     """Build the two-sided protocol evidence used by the production parser."""
 
     def http(body: str, *, response: bool = False) -> bytes:
@@ -71,6 +71,20 @@ def _epson_soap_sale(*, rate: int, multi_item: bool = False):
         '<printRecMessage message="Tavolo: TEST-01"/>'
         '<endFiscalReceipt/></printerFiscalReceipt></s:Body></s:Envelope>'
     )
+    if by_line:
+        assert multi_item
+        per_line = str(discount / 2).replace(".", ",")
+        row = (
+            '<printRecItem description="Articolo di prova" quantity="2" unitPrice="4,00"/>'
+            f'<printRecItemAdjustment description="Sconto dipendenti {rate}% (-{rate}%)" '
+            f'adjustmentType="3" amount="{per_line}"/>'
+        )
+        request = http(
+            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
+            f'<printerFiscalReceipt><beginFiscalReceipt/>{row}{row}'
+            f'<printRecTotal description="Bancomat" payment="{payment}" paymentType="2"/>'
+            '<endFiscalReceipt/></printerFiscalReceipt></s:Body></s:Envelope>'
+        )
     response = http(
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
         '<response success="true" code="" status="2"><addInfo>'
@@ -102,6 +116,24 @@ def test_confirmed_epson_soap_employee_discount_reconciles_without_printed_total
     assert analysis.employee_total == Decimal("1.20")
     assert analysis.arithmetic_reconciled and analysis.reasons == ()
     assert analysis.observations[0].basis == Decimal("4.00")
+
+
+@pytest.mark.parametrize("rate", [30, 99])
+def test_epson_line_discounts_use_individual_bases_and_preserve_extreme_alerts(rate) -> None:
+    receipt = _epson_soap_sale(rate=rate, multi_item=True, by_line=True)
+    analysis = analyze_document_discounts(receipt)
+    assert analysis.arithmetic_reconciled
+    assert [item.basis for item in analysis.observations] == [Decimal("8.00")] * 2
+    assert not analyze_document_discounts(
+        receipt.model_copy(update={"parser_version": "1.1.0"})
+    ).arithmetic_reconciled
+    transaction = CorrelationEngine().correlate((receipt,))[0]
+    findings = FraudEngine().evaluate(FraudContext(
+        transaction=transaction, evaluated_at=receipt.captured_at + timedelta(hours=1),
+    ))
+    rules = {item.rule_code for item in findings}
+    assert "NEGATIVE_OR_ZERO_VALUE_ITEM" not in rules
+    assert ("EXTREME_PRINTED_DISCOUNT" in rules) == (rate == 99)
 
 
 def test_epson_api_projection_reconciles_without_exposing_raw_metadata() -> None:

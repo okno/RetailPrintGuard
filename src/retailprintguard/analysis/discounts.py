@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from retailprintguard.api.schemas import DocumentView
 
-DISCOUNT_ANALYSIS_VERSION = "rpg-observed-discounts-1.2.0"
+DISCOUNT_ANALYSIS_VERSION = "rpg-observed-discounts-1.3.0"
 _ZERO = Decimal("0")
 _CENT = Decimal("0.01")
 _MAX_LINES = 32_768
@@ -307,7 +307,7 @@ def _epson_response_total_reconciled(
     if (
         _get(document, "complete") is not True
         or _get(document, "status") != "ACKNOWLEDGED"
-        or _get(document, "parser_version") != "1.1.0"
+        or _get(document, "parser_version") not in ("1.1.0", "1.2.0")
         or re.fullmatch(r"[0-9]{1,12}", receipt_number) is None
         or int(receipt_number) <= 0
     ):
@@ -364,8 +364,8 @@ def _epson_response_total_reconciled(
     if not projection and not isinstance(modifiers, list):
         return False
     observed_modifiers: list[tuple[str, str, Decimal]] = []
-    discount_rows = 0
-    for line in rows:
+    discount_rows = item_discounts = 0
+    for index, line in enumerate(rows):
         if not _active(line) or (
             not projection and not _span_within(
                 _get(line, "source"), "CLIENT_TO_DEVICE", request_span
@@ -386,13 +386,22 @@ def _epson_response_total_reconciled(
             ):
                 return False
             sale_total += amount
-        elif state == "SUBTOTAL_DISCOUNT":
+        elif state in ("ITEM_DISCOUNT", "SUBTOTAL_DISCOUNT"):
             row_discount = _decimal(_get(line, "discount"))
             if amount >= _ZERO or row_discount is None or row_discount != -amount:
                 return False
             discount_total += row_discount
             discount_rows += 1
-            observed_modifiers.append(("-", _label(line), row_discount))
+            if state == "ITEM_DISCOUNT":
+                if (
+                    _get(document, "parser_version") != "1.2.0" or not index
+                    or _get(rows[index - 1], "state") != "SALE_ITEM"
+                    or row_discount > (_amount(rows[index - 1]) or _ZERO)
+                ):
+                    return False
+                item_discounts += 1
+            else:
+                observed_modifiers.append(("-", _label(line), row_discount))
         elif state == "SUBTOTAL_SURCHARGE":
             row_surcharge = _decimal(_get(line, "surcharge"))
             if amount <= _ZERO or row_surcharge is None or row_surcharge != amount:
@@ -419,7 +428,7 @@ def _epson_response_total_reconciled(
             or sale_total == _decimal(metadata.get("observed_item_subtotal"))
         )
         and discount_total == discount == negative_total
-        and discount_rows == 1
+        and (discount_rows == 1 or 0 < item_discounts == discount_rows)
         and surcharge_total == _ZERO
         and (projection or declared_modifiers == observed_modifiers)
         and discount_rows == len(observations)

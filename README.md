@@ -55,7 +55,7 @@ chiusura della sessione TCP. PIZZERIA mantiene l’avviso anticipato. Il comando
 manuale resta immediato. Il log registra l’invio TCP. L’ascolto sul posto è
 necessario per confermare che la stampante abbia emesso il suono.
 
-> Stato della release 0.5.17. I test software sintetici coprono relay,
+> Stato della release 0.5.18. I test software sintetici coprono relay,
 > spool, configurazione, import, correlazione, regole, modelli e API. Il collaudo
 > su hardware reale, il confronto PCAP direct-vs-proxy e l'installazione sul
 > target Debian 12 non sono ancora attestati da questo repository. Consultare

@@ -5,6 +5,13 @@ la struttura di Keep a Changelog.
 
 ## [Unreleased]
 
+## [0.5.18] — 2026-12-23
+
+- Il parser Epson 1.2.0 riconosce gli sconti di tipo 3 sulla singola riga.
+  Sottrae lo sconto una sola volta anche quando la quantità supera una unità.
+  Verifica importi, pagamento e risposta fiscale prima di includere la vendita.
+  Il controllo antifrode verifica ogni sconto rispetto alla riga di competenza.
+
 ## [0.5.17] — 2026-12-23
 
 - La dashboard separa contanti, carta e bancomat dagli addebiti in camera.
